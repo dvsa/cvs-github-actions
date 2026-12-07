@@ -1,0 +1,36 @@
+name: Dependency Inventory - Aggregate
+description: Merges per-repository scan results into inventory.json, report.html and a job summary
+
+inputs:
+  input-dir:
+    description: Directory containing the per-repository scan results
+    required: false
+    default: dependency-inventory-scan
+  output-dir:
+    description: Directory to write inventory.json, summary.md and report.html into
+    required: false
+    default: dependency-inventory
+
+outputs:
+  repository-count:
+    description: Number of repositories in the inventory
+    value: ${{ steps.aggregate.outputs.repository-count }}
+  failed-count:
+    description: Number of repositories that failed to scan
+    value: ${{ steps.aggregate.outputs.failed-count }}
+
+runs:
+  using: composite
+  steps:
+    - name: ⚙️ Setup Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version: 24
+
+    - name: 🧮 Build Inventory
+      id: aggregate
+      shell: bash
+      env:
+        INPUT_INPUT_DIR: ${{ inputs.input-dir }}
+        INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
+      run: node "$GITHUB_ACTION_PATH/../scripts/aggregate.mjs"

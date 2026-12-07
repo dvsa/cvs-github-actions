@@ -8,6 +8,8 @@ The repository that will hold the reusable workflows and actions to be used by t
   - For building vta application files
 - test-mobile.yaml
   - For running the automation suite for vta
+- dependency-inventory.yaml
+  - Scans a list of repositories (globs supported) for package, runtime and technology versions and produces a searchable inventory, optionally published to Docusaurus. See [dependency-inventory](./dependency-inventory/readme.md)
 
 ## DVSA GitHub Actions
 Actions for use by other workflows are stored in their own folder within the root of the repository.
