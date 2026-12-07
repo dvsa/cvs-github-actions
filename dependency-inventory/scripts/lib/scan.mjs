@@ -80,6 +80,7 @@ async function scanRepository(repository, { syft, grype, dependabot, workDir, se
 			try {
 				result.dependabot = normaliseDependabot(await fetchDependabotAlerts(meta.full_name));
 			} catch (error) {
+				result.dependabotStatus = error.code ?? 'error';
 				result.dependabotError = redact(error.message);
 			}
 		}

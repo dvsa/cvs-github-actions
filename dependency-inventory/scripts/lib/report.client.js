@@ -37,6 +37,16 @@ function fileLink(repo, path) {
 const dependabotOn = (r) => Boolean(data.repos[r].dependabot && data.repos[r].dependabot.scanned);
 // Without Dependabot data anywhere, direct/transitive badges, hints and filters are left out rather than all saying "Unknown".
 const dependabotAny = data.repos.some((repo, r) => dependabotOn(r));
+const dependabotStatus = (repo) => repo.dependabot ? repo.dependabot.status || (repo.dependabot.scanned ? 'enabled' : /disabled/i.test(repo.dependabot.error || '') ? 'disabled' : 'error') : null;
+function dependabotBanner(repo) {
+  const status = dependabotStatus(repo);
+  if (status === 'disabled') {
+    return '<div class="banner warn"><strong>Dependabot alerts are disabled.</strong> GitHub won\'t warn anyone when a dependency here becomes vulnerable' + (dependabotAny ? ', and direct/transitive is unknown' : '') + '.' +
+      (repo.url ? ' <a href="' + esc(repo.url + '/settings/security_analysis') + '" target="_blank" rel="noopener">Enable in Settings → Code security →</a>' : '') + '</div>';
+  }
+  if (status && status !== 'enabled') return '<div class="banner info">Couldn\'t check Dependabot alerts: ' + esc(repo.dependabot.error || 'unknown error') + '.</div>';
+  return '';
+}
 const val = (id) => ($(id) ? $(id).value : '');
 const relCache = new Map();
 function relationOf(pkg, version, r, pathIndex) {
@@ -314,7 +324,6 @@ function repoView(r) {
     body =
       '<div class="metrics">' + SEVERITIES.slice(0, 4).map((s) => metric(s, v.counts[s])).join('') + metric('Known exploited', v.counts.kev) + metric('Fixable', v.counts.fixable + ' / ' + v.counts.total) +
       (dependabotOn(r) ? metric('Direct', direct, 'Advisories in a package this repository declares itself') + metric('Transitive only', transitiveOnly, 'Advisories only in packages pulled in by other dependencies') : '') + '</div>' +
-      (dependabotAny && repo.dependabot && !repo.dependabot.scanned ? '<div class="banner warn">Direct/transitive is unknown here: ' + esc(repo.dependabot.error || 'Dependabot alerts are not available') + '.</div>' : '') +
       '<p><button type="button" class="link-button" data-filter-repo="' + r + '">Show these in the vulnerabilities list →</button></p>' +
       SEVERITIES.map((s) => {
         const group = findings.filter(([e]) => e.a.severity === s);
@@ -329,7 +338,7 @@ function repoView(r) {
     '<div class="dv-head"><span class="pill">Repository</span><h2>' + esc(short(repo.name)) + '</h2>' +
     (repo.url ? '<a href="' + esc(repo.url) + '" target="_blank" rel="noopener">Open on GitHub ↗</a>' : '') + '</div>' +
     '<p class="muted">' + [repo.defaultBranch && repo.commit ? esc(repo.defaultBranch) + ' @ <span class="mono">' + esc(repo.commit.slice(0, 7)) + '</span>' : '', repo.pushedAt ? 'last push ' + esc(repo.pushedAt.slice(0, 10)) : '', plural(repo.packageCount || 0, 'package')].filter(Boolean).join(' · ') + '</p>' +
-    (runtimes ? '<p>' + runtimes + '</p>' : '') + body
+    (runtimes ? '<p>' + runtimes + '</p>' : '') + dependabotBanner(repo) + body
   );
 }
 

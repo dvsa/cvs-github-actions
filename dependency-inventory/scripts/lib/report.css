@@ -136,6 +136,9 @@ body:has(dialog[open]) { overflow: hidden; }
 .banner.warn { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
 .banner.ok { background: var(--ok-soft); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
 .banner .muted { margin-top: 0.35rem; font-size: 0.85rem; }
+.banner.info { background: var(--row); border-color: var(--border); }
+.banner .chips { margin-top: 0.6rem; }
+.status.unknown { background: var(--row); color: var(--muted); border: 1px dashed var(--border); }
 .desc { white-space: pre-wrap; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 0.9rem 1rem; font-size: 0.9rem; max-height: 22rem; overflow-y: auto; }
 .table-wrap.flush { margin: 0; background: var(--card); border: 1px solid var(--border); border-radius: 10px; }
 .table-wrap.flush th, .table-wrap.flush td { padding: 0.5rem 0.8rem; }

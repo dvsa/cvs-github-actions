@@ -97,6 +97,7 @@ function overview(inventory, short, vulnerabilities) {
 	return `
 <section id="overview">
 <h2>At a glance</h2>
+${dependabotCallout(inventory, short)}
 ${vulnerabilities}
 ${runtimeCards ? `<div class="grid">${runtimeCards}</div>` : '<p class="muted">No runtimes detected.</p>'}
 ${fragmented ? `<div class="card"><h3>Packages running in the most versions</h3><p class="muted">Version drift makes patching slower – these are the packages to standardise first.</p><div class="table-wrap"><table><thead><tr><th>Package</th><th>Type</th><th class="num">Versions</th><th class="num">Repos</th><th>In use</th></tr></thead><tbody>${fragmented}</tbody></table></div></div>` : ''}
@@ -136,6 +137,35 @@ function vulnerabilityOverview(inventory, advisories, short) {
 }
 
 /** Explains where direct/transitive labels are missing, grouped by reason (alerts disabled, token lacks access, ...). */
+const dependabotStatus = (repo) =>
+	repo.dependabot ? (repo.dependabot.status ?? (repo.dependabot.scanned ? 'enabled' : /disabled/i.test(repo.dependabot.error ?? '') ? 'disabled' : 'error')) : null;
+
+const DEPENDABOT_PILLS = {
+	enabled: ['ok', 'On', 'Dependabot alerts are enabled'],
+	disabled: ['bad', 'Disabled', "Dependabot alerts are disabled – GitHub won't warn about vulnerable dependencies"],
+};
+
+function dependabotPill(repo) {
+	const status = dependabotStatus(repo);
+	const [tone, label, title] = DEPENDABOT_PILLS[status] ?? ['unknown', 'Unknown', repo.dependabot?.error ?? 'Not checked'];
+	const pill = `<span class="status ${tone}" title="${escapeHtml(title)}">${label}</span>`;
+	return status === 'enabled' || !repo.url ? pill : `<a href="${escapeHtml(`${repo.url}/settings/security_analysis`)}" title="${escapeHtml(title)}">${pill}</a>`;
+}
+
+/** Overview callout for repositories whose Dependabot alerts are off – a gap people may not know they have. */
+function dependabotCallout(inventory, short) {
+	const disabled = inventory.repos.filter((repo) => dependabotStatus(repo) === 'disabled');
+	if (!disabled.length) return '';
+	const chips = disabled
+		.map((repo) =>
+			repo.url
+				? `<a class="chip" href="${escapeHtml(`${repo.url}/settings/security_analysis`)}" title="Open ${escapeHtml(repo.name)} security settings">${escapeHtml(short(repo.name))}</a>`
+				: `<span class="chip">${escapeHtml(short(repo.name))}</span>`,
+		)
+		.join(' ');
+	return `<div class="banner warn dependabot-off"><strong>⚠️ Dependabot alerts disabled on ${disabled.length} of ${inventory.repos.length} ${inventory.repos.length === 1 ? 'repository' : 'repositories'}</strong><div class="muted">GitHub won't warn anyone when a dependency in these becomes vulnerable. Enable them under Settings → Code security (or org-wide in the organisation's Code security configuration).</div><div class="chips">${chips}</div></div>`;
+}
+
 function dependabotNotice(inventory, short, dependabotAny) {
 	const missing = inventory.repos.filter((repo) => repo.dependabot && !repo.dependabot.scanned);
 	if (!inventory.repos.some((repo) => repo.dependabot)) return '';
@@ -225,6 +255,7 @@ function runtimeSections(inventory, short) {
 
 function repoTable(inventory, short, hasVulns) {
 	const maxPackages = Math.max(1, ...inventory.repos.map((repo) => repo.packageCount));
+	const hasDependabot = inventory.repos.some((repo) => repo.dependabot);
 	const rows = inventory.repos
 		.map((repo) => {
 			const runtimes = repo.runtimes
@@ -238,10 +269,11 @@ function repoTable(inventory, short, hasVulns) {
 			const status = repo.error
 				? `<span class="status bad" title="${escapeHtml(repo.error)}">Failed</span><div class="error">${escapeHtml(repo.error)}</div>`
 				: '<span class="status ok">Scanned</span>';
-			return `<tr><td>${repo.url ? `<a class="repo" href="${escapeHtml(repo.url)}">${escapeHtml(short(repo.name))}</a>` : escapeHtml(short(repo.name))}${repo.commit ? `<div class="muted mono">${escapeHtml(repo.defaultBranch ?? '')} @ ${escapeHtml(repo.commit.slice(0, 7))}</div>` : ''}</td><td>${languages}</td><td class="runtimes">${runtimes || '<span class="muted">—</span>'}</td><td class="num"><div class="count">${repo.packageCount}<span class="bar"><span style="width:${Math.round((repo.packageCount / maxPackages) * 100)}%"></span></span></div></td>${hasVulns ? `<td>${severityPills(repo)}</td>` : ''}<td class="nowrap">${repo.pushedAt ? escapeHtml(repo.pushedAt.slice(0, 10)) : '—'}</td><td>${status}</td></tr>`;
+			const dependabot = hasDependabot ? `<td>${dependabotPill(repo)}</td>` : '';
+			return `<tr><td>${repo.url ? `<a class="repo" href="${escapeHtml(repo.url)}">${escapeHtml(short(repo.name))}</a>` : escapeHtml(short(repo.name))}${repo.commit ? `<div class="muted mono">${escapeHtml(repo.defaultBranch ?? '')} @ ${escapeHtml(repo.commit.slice(0, 7))}</div>` : ''}</td><td>${languages}</td><td class="runtimes">${runtimes || '<span class="muted">—</span>'}</td><td class="num"><div class="count">${repo.packageCount}<span class="bar"><span style="width:${Math.round((repo.packageCount / maxPackages) * 100)}%"></span></span></div></td>${hasVulns ? `<td>${severityPills(repo)}</td>` : ''}${dependabot}<td class="nowrap">${repo.pushedAt ? escapeHtml(repo.pushedAt.slice(0, 10)) : '—'}</td><td>${status}</td></tr>`;
 		})
 		.join('');
-	return `<div class="card"><div class="table-wrap"><table><thead><tr><th>Repository</th><th>Languages</th><th>Runtimes</th><th class="num">Packages</th>${hasVulns ? '<th>Vulnerabilities</th>' : ''}<th>Last push</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+	return `<div class="card"><div class="table-wrap"><table><thead><tr><th>Repository</th><th>Languages</th><th>Runtimes</th><th class="num">Packages</th>${hasVulns ? '<th>Vulnerabilities</th>' : ''}${hasDependabot ? '<th>Dependabot</th>' : ''}<th>Last push</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
 }
 
 /** Renders a self-contained HTML report: overview, vulnerability explorer with drill-down, package search and printable runtime/repository tables. */

@@ -110,7 +110,9 @@ async function run() {
 
 		if (!args['no-dependabot']) {
 			const readable = scans.filter((scan) => Array.isArray(scan.dependabot)).length;
+			const disabled = scans.filter((scan) => scan.dependabotStatus === 'disabled').map((scan) => scan.repository);
 			console.log(`\nDependabot alerts read for ${readable}/${scans.length} repositories${readable < scans.length ? ' – direct/transitive shows as unknown for the rest' : ''}.`);
+			if (disabled.length) console.log(`⚠️  Dependabot alerts are DISABLED on ${disabled.length}: ${disabled.join(', ')}`);
 		}
 		const inventory = buildInventory(scans, { repository: null, workflow: 'local', runId: null, runUrl: null });
 		await fs.mkdir(outDir, { recursive: true });

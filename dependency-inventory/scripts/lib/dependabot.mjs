@@ -37,15 +37,24 @@ export function normaliseDependabot(alerts) {
 		.sort((a, b) => a.path.localeCompare(b.path) || a.name.localeCompare(b.name));
 }
 
-/** Fetches open Dependabot alerts for a repository. Throws with a readable message when alerts are off or not readable. */
+/**
+ * Fetches open Dependabot alerts for a repository. Throws with a readable message and `code` (disabled, no-access,
+ * unavailable) when alerts are off or can't be read.
+ */
 export async function fetchDependabotAlerts(repository) {
 	try {
 		return await paginate(`/repos/${repository}/dependabot/alerts?state=open&per_page=100`);
 	} catch (error) {
-		if (error.status === 403) {
-			error.message = /disabled/i.test(error.apiMessage ?? '') ? 'Dependabot alerts are disabled for this repository' : 'The token lacks the "Dependabot alerts: read" permission';
+		if (error.status === 403 && /disabled/i.test(error.apiMessage ?? '')) {
+			error.code = 'disabled';
+			error.message = 'Dependabot alerts are disabled for this repository';
+		} else if (error.status === 403) {
+			error.code = 'no-access';
+			error.message = 'The token lacks the "Dependabot alerts: read" permission';
+		} else if (error.status === 404) {
+			error.code = 'unavailable';
+			error.message = 'Dependabot alerts are not available for this repository';
 		}
-		if (error.status === 404) error.message = 'Dependabot alerts are not available for this repository';
 		throw error;
 	}
 }

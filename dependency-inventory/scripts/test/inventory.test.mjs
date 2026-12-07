@@ -109,20 +109,30 @@ describe('vulnerabilities', () => {
 		const noAccess = 'The token lacks the "Dependabot alerts: read" permission';
 		const partial = buildInventory([
 			{ ...scan('dvsa/a', [grypeMatch()]), dependabot: [] },
-			{ ...scan('dvsa/b', [grypeMatch()]), dependabotError: disabled },
+			{ ...scan('dvsa/b', [grypeMatch()]), url: 'https://github.com/dvsa/b', dependabotStatus: 'disabled', dependabotError: disabled },
 			{ ...scan('dvsa/c', [grypeMatch()]), dependabotError: noAccess },
 		]);
 		const html = renderHtmlReport(partial);
 		assert.ok(html.includes('id="vdep"'));
 		assert.ok(html.includes('Dependabot alerts are disabled: b; The token lacks the &quot;Dependabot alerts: read&quot; permission: c.'));
-		assert.match(renderSummary(partial), /unknown for 2 repositories – Dependabot alerts are disabled: dvsa\/b; The token lacks .* permission: dvsa\/c/);
+		assert.deepEqual(partial.repos.map((repo) => repo.dependabot.status), ['enabled', 'disabled', 'error']);
+		const summary = renderSummary(partial);
+		assert.match(summary, /### ⚠️ Dependabot alerts disabled\n\n.*1 of 3 repositories.*: dvsa\/b\n/);
+		assert.match(summary, /Couldn't check Dependabot alerts for 1 repository – The token lacks .* permission: dvsa\/c/);
+		const callout = html.match(/<div class="banner warn dependabot-off">.*?<\/div><\/div>/s)[0];
+		assert.match(callout, /disabled on 1 of 3 repositories/);
+		assert.ok(callout.includes('href="https://github.com/dvsa/b/settings/security_analysis"'));
+		assert.ok(!callout.includes('dvsa/c'));
+		assert.ok(html.includes('<th>Dependabot</th>'));
 
 		const none = renderHtmlReport(buildInventory([{ ...scan('dvsa/c', [grypeMatch()]), dependabotError: noAccess }]));
 		assert.ok(!none.includes('id="vdep"'));
 		assert.ok(none.includes('Direct/transitive labels are unavailable'));
+		assert.ok(!none.includes('dependabot-off'));
 		const notRequested = renderHtmlReport(buildInventory([scan('dvsa/a', [grypeMatch()])]));
 		assert.ok(!notRequested.includes('id="vdep"'));
 		assert.doesNotMatch(notRequested.match(/<p class="muted db-note">.*?<\/p>/)[0], /Dependabot/);
+		assert.ok(!notRequested.includes('<th>Dependabot</th>'));
 	});
 });
 
@@ -161,8 +171,8 @@ describe('dependabot relationships', () => {
 		assert.deepEqual(qs.relationships, { '6.0.0': [[0, inventory.paths.indexOf('website/package-lock.json'), 'transitive', 'development', 1]] });
 		assert.deepEqual(log4j.relationships, { '2.14.1': [[0, inventory.paths.indexOf('pom.xml'), 'direct', 'runtime', 2]] });
 		assert.deepEqual(inventory.repos.map((repo) => repo.dependabot), [
-			{ scanned: true, error: null, alerts: 2 },
-			{ scanned: false, error: 'Dependabot alerts are disabled for this repository', alerts: 0 },
+			{ status: 'enabled', scanned: true, error: null, alerts: 2 },
+			{ status: 'disabled', scanned: false, error: 'Dependabot alerts are disabled for this repository', alerts: 0 },
 			undefined,
 		]);
 	});

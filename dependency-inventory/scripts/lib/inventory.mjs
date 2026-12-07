@@ -29,7 +29,8 @@ export async function readScans(dir) {
  *   runtime|development|null. Only packages with an open alert in that repository/manifest have one.
  * - advisories[]: vulnerability details (id, aliases, severity, cvss, epss, kev, description, urls, ...)
  * - repos[].vulnerabilities: { scanned, error, counts: { Critical, High, ..., kev, fixable, total } }
- * - repos[].dependabot?: { scanned, error, alerts } – present when Dependabot alerts were requested
+ * - repos[].dependabot?: { status: enabled|disabled|no-access|unavailable|error, scanned, error, alerts } – present when
+ *   Dependabot alerts were requested
  */
 export function buildInventory(scans, source = {}) {
 	const sorted = [...scans].sort((a, b) => a.repository.localeCompare(b.repository));
@@ -100,7 +101,14 @@ export function buildInventory(scans, source = {}) {
 				counts: Object.fromEntries([...SEVERITIES, 'kev', 'fixable', 'total'].map((key) => [key, 0])),
 			},
 			...(scan.dependabot || scan.dependabotError
-				? { dependabot: { scanned: Array.isArray(scan.dependabot), error: scan.dependabotError ?? null, alerts: (scan.dependabot ?? []).reduce((total, dependency) => total + dependency.alerts.length, 0) } }
+				? {
+						dependabot: {
+							status: Array.isArray(scan.dependabot) ? 'enabled' : (scan.dependabotStatus ?? (/disabled/i.test(scan.dependabotError ?? '') ? 'disabled' : 'error')),
+							scanned: Array.isArray(scan.dependabot),
+							error: scan.dependabotError ?? null,
+							alerts: (scan.dependabot ?? []).reduce((total, dependency) => total + dependency.alerts.length, 0),
+						},
+					}
 				: {}),
 		};
 	});
@@ -215,15 +223,6 @@ export function renderSummary(inventory, { maxRows = 40 } = {}) {
 			`| ${totals.Critical} | ${totals.High} | ${totals.Medium} | ${totals.Low} | ${kev.length} |`,
 			'',
 		);
-		const dependabotOff = inventory.repos.filter((repo) => repo.dependabot && !repo.dependabot.scanned);
-		if (dependabotOff.length > 0) {
-			const groups = new Map();
-			dependabotOff.forEach((repo) => {
-				const reason = (repo.dependabot.error ?? 'Dependabot alerts are not available').replace(/ for this repository$/, '');
-				groups.set(reason, [...(groups.get(reason) ?? []), repo.name]);
-			});
-			lines.push(`> ℹ️ Direct/transitive is unknown for ${dependabotOff.length} ${dependabotOff.length === 1 ? 'repository' : 'repositories'} – ${escapeCell([...groups].map(([reason, names]) => `${reason}: ${names.join(', ')}`).join('; '))}`, '');
-		}
 		if (kev.length > 0) {
 			lines.push('#### 🚨 Known exploited (CISA KEV)', '', '| Advisory | Package | Fix | Repositories |', '| --- | --- | --- | --- |');
 			for (const { advisory, affected, repos } of kev) {
@@ -243,6 +242,25 @@ export function renderSummary(inventory, { maxRows = 40 } = {}) {
 			}
 			lines.push('');
 		}
+	}
+
+	const disabled = inventory.repos.filter((repo) => repo.dependabot?.status === 'disabled');
+	const unchecked = inventory.repos.filter((repo) => repo.dependabot && !['enabled', 'disabled'].includes(repo.dependabot.status));
+	if (disabled.length > 0) {
+		lines.push(
+			'### ⚠️ Dependabot alerts disabled',
+			'',
+			`GitHub won't raise alerts for vulnerable dependencies in ${disabled.length} of ${inventory.repos.length} repositories – enable them under Settings → Code security: ${escapeCell(disabled.map((repo) => repo.name).join(', '))}`,
+			'',
+		);
+	}
+	if (unchecked.length > 0) {
+		const reasons = new Map();
+		unchecked.forEach((repo) => {
+			const reason = (repo.dependabot.error ?? 'unknown error').replace(/ for this repository$/, '');
+			reasons.set(reason, [...(reasons.get(reason) ?? []), repo.name]);
+		});
+		lines.push(`> ℹ️ Couldn't check Dependabot alerts for ${unchecked.length} ${unchecked.length === 1 ? 'repository' : 'repositories'} – ${escapeCell([...reasons].map(([reason, names]) => `${reason}: ${names.join(', ')}`).join('; '))}`, '');
 	}
 
 	const rows = groupRuntimes(inventory, ['runtime', 'lambda']);
