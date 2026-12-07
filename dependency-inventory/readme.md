@@ -204,6 +204,38 @@ open ./inventory-report/report.html
 
 The PDF contains the overview, the known-exploited/critical/high advisories, and the runtime/technology and repository tables; use the HTML report (or `inventory.json`) for package search and vulnerability drill-down.
 
+## Fixing vulnerabilities
+
+`scripts/fix.mjs` clones each repository with `gh`, fixes npm vulnerabilities on a branch, runs the tests and (with `--push`) opens a **draft PR**. Requires `gh` (authenticated), `npm` and `grype`.
+
+```sh
+# Dry run: commits locally in ./dependency-fixes/<repo>, nothing is pushed
+node dependency-inventory/scripts/fix.mjs --repos 'cvs-*-service' --severity high
+
+# Review dependency-fixes/results/<repo>.md, then push and open draft PRs
+node dependency-inventory/scripts/fix.mjs --repos 'cvs-*-service' --severity high --push
+```
+
+For each npm project with grype findings, it:
+
+1. runs `npm audit fix --package-lock-only --ignore-scripts` (never `--force`);
+2. bumps vulnerable direct dependencies within their current major and adds `overrides` for vulnerable transitive packages;
+3. runs `npm ci` + `npm test` on the branch **and** the default branch, so failures that already happen on the default branch aren't blamed on the fix;
+4. re-scans with grype and writes what was fixed and what's still open (major upgrades, unfixable, non-npm) into the PR description.
+
+The branch defaults to `security/dependency-fixes-YYYY-MM-DD` (`--branch` to override). Re-running reuses the checkout and updates the same branch/PR, so manual commits on the branch are kept. Notes in `dependency-fixes/notes/<repo>.md` are added to the PR description. Run `node dependency-inventory/scripts/fix.mjs --help` for all options; `dependency-fixes/` is git-ignored.
+
+| Status | Meaning |
+| --- | --- |
+| `fixed` | All in-scope findings resolved, tests OK |
+| `partial` | Some resolved; the rest need a major upgrade or have no fix |
+| `failing-tests` | Tests newly fail; not pushed unless `--allow-failing` |
+| `no-change` / `nothing-to-fix` | Nothing could be changed / nothing to fix |
+
+### Agent skill
+
+[`.agents/skills/fix-dependency-vulnerabilities`](../.agents/skills/fix-dependency-vulnerabilities/SKILL.md) tells a coding agent to run the script first, then handle what it couldn't (major upgrades with code changes, Maven/Composer/pip/Go/Terraform), commit on the same branch, add notes and re-run. Agents that read skills from elsewhere can use a symlink, e.g. `ln -s ../.agents/skills .claude/skills` or `.github/skills`.
+
 ## Notes
 
 - Actions are referenced at `@develop`, so a caller pinning the workflow to another ref still runs `develop`'s scan scripts.
