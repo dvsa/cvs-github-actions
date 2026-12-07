@@ -33,6 +33,28 @@ function fileLink(repo, path) {
   return locTag(locationOf(path)) + ' ' + (url ? '<a class="mono" href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(path) + '</a>' : '<span class="mono">' + esc(path) + '</span>');
 }
 
+// ---- Direct / transitive (from Dependabot alerts) --------------------------------------------------------------
+const dependabotOn = (r) => Boolean(data.repos[r].dependabot && data.repos[r].dependabot.scanned);
+const relCache = new Map();
+function relationOf(pkg, version, r, pathIndex) {
+  const key = pkg.type + '\u0000' + pkg.name + '\u0000' + version;
+  if (!relCache.has(key)) relCache.set(key, new Map(((pkg.relationships && pkg.relationships[version]) || []).map(([rr, pp, rel, scope, ...alerts]) => [rr + ':' + pp, { rel, scope, alerts }])));
+  return relCache.get(key).get(r + ':' + pathIndex) || null;
+}
+const relKind = (relation) => (relation && (relation.rel === 'direct' || relation.rel === 'transitive') ? relation.rel : 'unknown');
+function relBadge(relation, r) {
+  const repo = data.repos[r];
+  if (!relation || relKind(relation) === 'unknown') {
+    const why = !repo.dependabot ? 'Dependabot alerts were not read' : !repo.dependabot.scanned ? repo.dependabot.error || 'Dependabot alerts are not available' : 'Dependabot has no open alert for this package here';
+    return '<span class="dep dep-unknown" title="' + esc('Direct or transitive is unknown: ' + why) + '">Unknown</span>';
+  }
+  const label = relation.rel === 'direct' ? 'Direct' : 'Transitive';
+  const help = relation.rel === 'direct' ? 'Declared in this manifest' : 'Pulled in by another dependency';
+  return '<span class="dep dep-' + relation.rel + '" title="' + help + ' (from Dependabot)">' + label + '</span>' +
+    (relation.scope === 'development' ? ' <span class="dep dep-dev" title="Only needed for development/build, not at runtime">Dev</span>' : '') +
+    (repo.url ? relation.alerts.map((n) => ' <a class="dep-alert" href="' + esc(repo.url + '/security/dependabot/' + n) + '" target="_blank" rel="noopener" title="Open the Dependabot alert">#' + n + '</a>').join('') : '');
+}
+
 // ---- Vulnerability index ----------------------------------------------------------------------------------------
 const scanned = (r) => Boolean(data.repos[r].vulnerabilities && data.repos[r].vulnerabilities.scanned);
 const advs = (data.advisories || []).map((a) => ({ a, affected: [], repos: new Set(), hits: [], fixable: false, search: '' }));
@@ -47,10 +69,12 @@ for (const pkg of data.packages) {
       if (fixVersions.length) entry.fixable = true;
       for (const [r, ...p] of item.occurrences) {
         const paths = p.map((x) => data.paths[x]);
+        const relations = p.map((x) => relationOf(item.pkg, version, r, x));
         entry.repos.add(r);
-        (paths.length ? paths : ['']).forEach((path) => entry.hits.push([r, locationOf(path)]));
+        if (!p.length) entry.hits.push([r, '', 'unknown', null]);
+        p.forEach((x, i) => entry.hits.push([r, locationOf(paths[i]), relKind(relations[i]), relations[i] && relations[i].scope]));
         const finding = repoFindings[r].get(entry) || [];
-        finding.push({ item, paths });
+        finding.push({ item, paths, relations });
         repoFindings[r].set(entry, finding);
       }
     }
@@ -75,6 +99,11 @@ const pkgList = (items, max) => {
   const labels = [...new Set(items.map((x) => x.pkg.name + '@' + x.version))];
   return labels.slice(0, max).map((l) => '<code>' + esc(l) + '</code>').join(' ') + (labels.length > max ? ' <span class="muted">+' + (labels.length - max) + '</span>' : '');
 };
+const kindTags = (kinds) =>
+  ['direct', 'transitive']
+    .filter((k) => kinds.includes(k))
+    .map((k) => '<span class="dep dep-' + k + '">' + (k === 'direct' ? 'Direct' : 'Transitive') + '</span>')
+    .join(' ');
 
 // ---- Vulnerability explorer -------------------------------------------------------------------------------------
 const activeSev = new Set(SEVERITIES);
@@ -99,14 +128,16 @@ function setupVulns() {
     activeSev.has(sev) ? activeSev.delete(sev) : activeSev.add(sev);
     renderVulns();
   });
-  ['vq', 'vfix', 'vkev', 'vrepo', 'vloc', 'vsort'].forEach((id) => $(id).addEventListener('input', renderVulns));
+  ['vq', 'vfix', 'vkev', 'vrepo', 'vloc', 'vdep', 'vscope', 'vsort'].forEach((id) => $(id).addEventListener('input', renderVulns));
   $('vreset').addEventListener('click', () => setVulnFilters({}));
   $('vcsv').addEventListener('click', exportCsv);
   renderVulns();
 }
 
-function setVulnFilters({ q = '', severities = SEVERITIES, kev = false, repo = '', fix = '', loc = '' }) {
+function setVulnFilters({ q = '', severities = SEVERITIES, kev = false, repo = '', fix = '', loc = '', dep = '', scope = '' }) {
   $('vq').value = q;
+  $('vdep').value = dep;
+  $('vscope').value = scope;
   $('vkev').checked = kev;
   $('vrepo').value = repo;
   $('vfix').value = fix;
@@ -116,12 +147,22 @@ function setVulnFilters({ q = '', severities = SEVERITIES, kev = false, repo = '
   renderVulns();
 }
 
+/** Predicate for individual findings (repo + file) given the repository/location/dependency filters, or null if none are set. */
+function hitFilter() {
+  const repo = $('vrepo').value === '' ? null : Number($('vrepo').value);
+  const loc = $('vloc').value;
+  const dep = $('vdep').value;
+  const scope = $('vscope').value;
+  if (repo === null && !loc && !dep && !scope) return null;
+  return ([r, l, kind, s]) => (repo === null || r === repo) && (!loc || l === loc) && (!dep || kind === dep) && (!scope || s === scope);
+}
+const matchingRepos = (e, filter) => (filter ? new Set(e.hits.filter(filter).map(([r]) => r)) : e.repos);
+
 function filteredVulns() {
   const terms = $('vq').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const fix = $('vfix').value;
   const kev = $('vkev').checked;
-  const repo = $('vrepo').value === '' ? null : Number($('vrepo').value);
-  const loc = $('vloc').value;
+  const hitMatches = hitFilter();
   return advs
     .filter(
       (e) =>
@@ -129,7 +170,7 @@ function filteredVulns() {
         (!kev || e.a.kev) &&
         (!fix || (fix === 'fixable') === e.fixable) &&
         terms.every((t) => e.search.includes(t)) &&
-        ((repo === null && !loc) || e.hits.some(([r, l]) => (repo === null || r === repo) && (!loc || l === loc))),
+        (!hitMatches || e.hits.some(hitMatches)),
     )
     .sort(SORTS[$('vsort').value] || byPriority);
 }
@@ -138,7 +179,8 @@ function renderVulns() {
   document.querySelectorAll('#vsev button').forEach((b) => b.setAttribute('aria-pressed', String(activeSev.has(b.dataset.sev))));
   const rows = filteredVulns();
   const shown = rows.slice(0, 300);
-  const repos = new Set(rows.flatMap((e) => [...e.repos]));
+  const filter = hitFilter();
+  const repos = new Set(rows.flatMap((e) => [...matchingRepos(e, filter)]));
   const bySev = SEVERITIES.map((s) => [s, rows.filter((e) => e.a.severity === s).length]).filter(([, n]) => n);
   $('vcount').innerHTML =
     (rows.length > shown.length ? 'Showing ' + shown.length + ' of ' : '') +
@@ -151,7 +193,7 @@ function renderVulns() {
           (e) =>
             '<tr class="clickable" data-vuln="' + esc(e.a.id) + '"><td>' + sevBadge(e.a.severity) + '</td><td class="advisory"><a href="' + esc(vulnHref(e.a.id)) + '"><strong>' + esc(e.a.id) + '</strong></a>' +
             (e.a.kev ? ' ' + KEV_BADGE : '') + (e.a.aliases && e.a.aliases.length ? ' <span class="muted mono">' + esc(e.a.aliases.join(', ')) + '</span>' : '') +
-            '<div class="summary">' + esc(e.a.title || '') + '</div></td><td>' + pkgList(e.affected, 3) + '</td><td>' + fixText(e.affected) + '</td><td class="num">' + pct(e.a.epss) + '</td><td class="num">' + e.repos.size + '</td></tr>',
+            '<div class="summary">' + esc(e.a.title || '') + '</div></td><td>' + pkgList(e.affected, 3) + '<div class="dep-tags">' + kindTags(e.hits.map((h) => h[2])) + '</div></td><td>' + fixText(e.affected) + '</td><td class="num">' + pct(e.a.epss) + '</td><td class="num">' + matchingRepos(e, filter).size + '</td></tr>',
         )
         .join('')
     : '<tr><td colspan="6" class="empty">' + (advs.length ? 'No advisories match these filters.' : 'No known vulnerabilities were found. 🎉') + '</td></tr>';
@@ -159,11 +201,15 @@ function renderVulns() {
 
 function exportCsv() {
   const cell = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
-  const lines = [['severity', 'advisory', 'aliases', 'known_exploited', 'package', 'type', 'version', 'fix_versions', 'epss', 'cvss', 'risk', 'repository', 'paths', 'title'].join(',')];
+  const lines = [['severity', 'advisory', 'aliases', 'known_exploited', 'package', 'type', 'version', 'fix_versions', 'epss', 'cvss', 'risk', 'repository', 'path', 'relationship', 'scope', 'dependabot_alerts', 'title'].join(',')];
   for (const e of filteredVulns()) {
     for (const item of e.affected) {
       for (const [r, ...p] of item.occurrences) {
-        lines.push([e.a.severity, e.a.id, (e.a.aliases || []).join(' '), e.a.kev ? 'yes' : '', item.pkg.name, item.pkg.type, item.version, item.fixVersions.join(' '), e.a.epss, e.a.cvss, e.a.risk, data.repos[r].name, p.map((x) => data.paths[x]).join(' '), e.a.title].map(cell).join(','));
+        for (const x of p.length ? p : [null]) {
+          const relation = x === null ? null : relationOf(item.pkg, item.version, r, x);
+          const alerts = relation && data.repos[r].url ? relation.alerts.map((n) => data.repos[r].url + '/security/dependabot/' + n).join(' ') : '';
+          lines.push([e.a.severity, e.a.id, (e.a.aliases || []).join(' '), e.a.kev ? 'yes' : '', item.pkg.name, item.pkg.type, item.version, item.fixVersions.join(' '), e.a.epss, e.a.cvss, e.a.risk, data.repos[r].name, x === null ? '' : data.paths[x], relKind(relation), (relation && relation.scope) || '', alerts, e.a.title].map(cell).join(','));
+        }
       }
     }
   }
@@ -195,14 +241,34 @@ function vulnView(e) {
       item.occurrences.map(([r, ...p]) => {
         const repo = data.repos[r];
         return '<tr><td><code>' + esc(item.pkg.name) + '</code> <span class="badge" data-type="' + esc(item.pkg.type) + '">' + esc(item.pkg.type) + '</span></td><td><span class="ver-pill">' + esc(item.version) + '</span></td><td>' + fixText([item]) +
-          '</td><td><a class="chip" href="' + esc(repoHref(r)) + '">' + esc(short(repo.name)) + '</a></td><td class="files">' + p.map((x) => '<div>' + fileLink(repo, data.paths[x]) + '</div>').join('') + '</td></tr>';
+          '</td><td><a class="chip" href="' + esc(repoHref(r)) + '">' + esc(short(repo.name)) + '</a></td><td class="files">' + p.map((x) => '<div>' + fileLink(repo, data.paths[x]) + ' ' + relBadge(relationOf(item.pkg, item.version, r, x), r) + '</div>').join('') + '</td></tr>';
       }),
     )
     .join('');
   const types = new Set(e.affected.map((x) => x.pkg.type));
   const names = [...new Set(e.affected.map((x) => x.pkg.name))];
+  const kinds = new Set(e.hits.map((h) => h[2]));
+  const name = esc(names[0]);
+  const whyCommands = [
+    types.has('npm') ? '<code>npm ls ' + name + '</code>' : '',
+    types.has('java-archive') ? '<code>mvn dependency:tree -Dincludes=:' + name + '</code> / <code>gradle dependencyInsight --dependency ' + name + '</code>' : '',
+    types.has('php-composer') ? '<code>composer why ' + name + '</code>' : '',
+    types.has('python') ? '<code>pipdeptree -r -p ' + name + '</code>' : '',
+    types.has('go-module') ? '<code>go mod why -m ' + name + '</code>' : '',
+  ].filter(Boolean);
+  const pins = [
+    types.has('npm') ? '<code>overrides</code> in package.json' : '',
+    types.has('java-archive') ? '<code>dependencyManagement</code> (Maven) or a constraint (Gradle)' : '',
+    types.has('php-composer') ? 'requiring the fixed version directly in composer.json' : '',
+  ].filter(Boolean);
+  const blind = [...new Set(e.hits.filter((h) => h[2] === 'unknown' && !dependabotOn(h[0])).map((h) => short(data.repos[h[0]].name)))];
   const hints = [
-    types.has('npm') ? 'Run <code>npm ls ' + esc(names[0]) + '</code> in the affected folder to see what pulls it in. If it is transitive and the parent has not released a fix, add an <code>overrides</code> entry in package.json.' : '',
+    kinds.has('direct') ? '<strong>Direct:</strong> it is declared in the manifest, so bump it there to a fixed version.' : '',
+    kinds.has('transitive') || kinds.has('unknown')
+      ? '<strong>' + (kinds.has('transitive') ? 'Transitive' : 'If transitive') + ':</strong> another package pulls it in. ' + (whyCommands.length ? 'Find which with ' + whyCommands.join(' or ') + ', then upgrade' : 'Upgrade') + ' that parent' +
+        (pins.length ? ', or if it has no fix yet, force the version with ' + pins.join(' / ') : '') + '. Regenerating the lockfile is often enough when the parent’s range already allows the fix.'
+      : '',
+    blind.length ? 'Direct/transitive is unknown in ' + esc(blind.join(', ')) + ' because Dependabot alerts are not enabled there.' : '',
     types.has('github-action') || types.has('github-action-workflow') ? 'Update the <code>uses:</code> reference in the workflow, ideally pinned to a full commit SHA. Check recent run logs for leaked secrets and rotate anything exposed.' : '',
   ].filter(Boolean);
   return (
@@ -220,6 +286,13 @@ function vulnView(e) {
   );
 }
 
+/** Unique paths across findings, keeping a known relation over an unknown one. */
+function pathRelations(hits) {
+  const byPath = new Map();
+  hits.forEach((h) => h.paths.forEach((path, i) => { if (!byPath.get(path)) byPath.set(path, h.relations[i]); }));
+  return byPath;
+}
+
 function repoView(r) {
   const repo = data.repos[r];
   const v = repo.vulnerabilities;
@@ -231,8 +304,13 @@ function repoView(r) {
     body = '<div class="banner ok">No known vulnerabilities found. 🎉</div>';
   } else {
     const findings = [...repoFindings[r].entries()].sort((x, y) => byPriority(x[0], y[0]));
+    const kindsOf = (hits) => new Set(hits.flatMap((h) => h.relations.map(relKind)));
+    const direct = findings.filter(([, hits]) => kindsOf(hits).has('direct')).length;
+    const transitiveOnly = findings.filter(([, hits]) => { const k = kindsOf(hits); return k.has('transitive') && !k.has('direct'); }).length;
     body =
-      '<div class="metrics">' + SEVERITIES.slice(0, 4).map((s) => metric(s, v.counts[s])).join('') + metric('Known exploited', v.counts.kev) + metric('Fixable', v.counts.fixable + ' / ' + v.counts.total) + '</div>' +
+      '<div class="metrics">' + SEVERITIES.slice(0, 4).map((s) => metric(s, v.counts[s])).join('') + metric('Known exploited', v.counts.kev) + metric('Fixable', v.counts.fixable + ' / ' + v.counts.total) +
+      (dependabotOn(r) ? metric('Direct', direct, 'Advisories in a package this repository declares itself') + metric('Transitive only', transitiveOnly, 'Advisories only in packages pulled in by other dependencies') : '') + '</div>' +
+      (repo.dependabot && !repo.dependabot.scanned ? '<div class="banner warn">Direct/transitive is unknown here: ' + esc(repo.dependabot.error || 'Dependabot alerts are not available') + '.</div>' : '') +
       '<p><button type="button" class="link-button" data-filter-repo="' + r + '">Show these in the vulnerabilities list →</button></p>' +
       SEVERITIES.map((s) => {
         const group = findings.filter(([e]) => e.a.severity === s);
@@ -240,7 +318,7 @@ function repoView(r) {
         return '<h3>' + sevBadge(s) + ' ' + group.length + '</h3><div class="table-wrap flush"><table><tbody>' + group.map(([e, hits]) =>
           '<tr class="clickable" data-vuln="' + esc(e.a.id) + '"><td class="nowrap"><a href="' + esc(vulnHref(e.a.id)) + '"><strong>' + esc(e.a.id) + '</strong></a>' + (e.a.kev ? '<div>' + KEV_BADGE + '</div>' : '') +
           '</td><td>' + pkgList(hits.map((h) => h.item), 4) + ' → ' + fixText(hits.map((h) => h.item)) + '<div class="summary">' + esc(e.a.title || '') + '</div></td><td class="files">' +
-          [...new Set(hits.flatMap((h) => h.paths))].map((path) => '<div>' + fileLink(repo, path) + '</div>').join('') + '</td></tr>').join('') + '</tbody></table></div>';
+          [...pathRelations(hits)].map(([path, relation]) => '<div>' + fileLink(repo, path) + ' ' + relBadge(relation, r) + '</div>').join('') + '</td></tr>').join('') + '</tbody></table></div>';
       }).join('');
   }
   return (
@@ -351,7 +429,7 @@ function render() {
           ({ pkg, version, occurrences }) =>
             '<tr><td><code>' + esc(pkg.name) + '</code></td><td><span class="badge" data-type="' + esc(pkg.type) + '">' + esc(pkg.type) + '</span></td><td><span class="ver-pill">' + esc(version) + '</span></td>' +
             (hasVulns ? '<td>' + vulnCell(pkg, version) + '</td>' : '') + '<td><div class="chips">' +
-            occurrences.map(([r, ...p]) => { const repo = data.repos[r]; return '<a class="chip" href="' + esc(hasVulns ? repoHref(r) : repo.url || '#') + '" title="' + esc([repo.name, ...p.map((i) => data.paths[i])].join('\n')) + '">' + esc(short(repo.name)) + '</a>'; }).join('') +
+            occurrences.map(([r, ...p]) => { const repo = data.repos[r]; return '<a class="chip" href="' + esc(hasVulns ? repoHref(r) : repo.url || '#') + '" title="' + esc([repo.name, ...p.map((i) => { const k = relKind(relationOf(pkg, version, r, i)); return data.paths[i] + (k === 'unknown' ? '' : ' (' + k + ')'); })].join('\n')) + '">' + esc(short(repo.name)) + '</a>'; }).join('') +
             '</div></td></tr>',
         )
         .join('')

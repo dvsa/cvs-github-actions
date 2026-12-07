@@ -29,15 +29,17 @@ const { values: args } = parseArgs({
 		syft: { type: 'string', default: process.env.SYFT || 'syft' },
 		grype: { type: 'string', default: process.env.GRYPE || 'grype' },
 		'no-vulns': { type: 'boolean', default: false },
+		'no-dependabot': { type: 'boolean', default: false },
 		help: { type: 'boolean', short: 'h', default: false },
 	},
 });
 
-const USAGE = `Usage: node local.mjs --repos <list> [--owner dvsa] [--out dir] [--title text] [--pdf] [--include-archived] [--concurrency 6] [--syft path] [--grype path] [--no-vulns]
+const USAGE = `Usage: node local.mjs --repos <list> [--owner dvsa] [--out dir] [--title text] [--pdf] [--include-archived] [--concurrency 6] [--syft path] [--grype path] [--no-vulns] [--no-dependabot]
 
-  --repos     Repositories/globs separated by commas or spaces, e.g. 'cvs-svc-*,cvs-app-mobile,!cvs-svc-legacy'
-  --pdf       Also print report.html to report.pdf using a local Chrome/Chromium (set CHROME_PATH to override)
-  --no-vulns  Skip the grype vulnerability scan`;
+  --repos          Repositories/globs separated by commas or spaces, e.g. 'cvs-svc-*,cvs-app-mobile,!cvs-svc-legacy'
+  --pdf            Also print report.html to report.pdf using a local Chrome/Chromium (set CHROME_PATH to override)
+  --no-vulns       Skip the grype vulnerability scan
+  --no-dependabot  Don't read Dependabot alerts (used to tell direct from transitive dependencies)`;
 
 function findChrome() {
 	const candidates = [
@@ -95,11 +97,13 @@ async function run() {
 			outputDir: scanDir,
 			syft: args.syft,
 			grype,
+			dependabot: !args['no-dependabot'],
 			concurrency: Number.parseInt(args.concurrency, 10) || 6,
 			onResult: (result) => {
 				done++;
 				const vulns = result.matches ? `, ${Object.keys(result.advisories).length} advisories` : result.vulnerabilityError ? ` (vulnerability scan failed: ${result.vulnerabilityError})` : '';
-				const status = result.error ? `✖ ${result.error}` : `✔ ${result.packages.length} packages${vulns}`;
+				const dependabot = result.dependabotError ? ` (${result.dependabotError})` : '';
+				const status = result.error ? `✖ ${result.error}` : `✔ ${result.packages.length} packages${vulns}${dependabot}`;
 				console.log(`[${done}/${repositories.length}] ${result.repository} ${status}`);
 			},
 		});

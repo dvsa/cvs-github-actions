@@ -24,6 +24,10 @@ inputs:
     description: Version of grype to use
     required: false
     default: v0.122.1
+  dependabot:
+    description: Read open Dependabot alerts to tell direct from transitive dependencies (the token needs "Dependabot alerts - Read")
+    required: false
+    default: 'true'
   concurrency:
     description: Number of repositories to scan in parallel
     required: false
@@ -59,5 +63,6 @@ runs:
         INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
         INPUT_SYFT: ${{ steps.syft.outputs.cmd }}
         INPUT_GRYPE: ${{ steps.grype.outputs.cmd }}
+        INPUT_DEPENDABOT: ${{ inputs.dependabot }}
         INPUT_CONCURRENCY: ${{ inputs.concurrency }}
       run: node "$GITHUB_ACTION_PATH/../scripts/scan.mjs"

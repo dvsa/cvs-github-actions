@@ -18,6 +18,7 @@ Each repository is shallow-cloned (default branch) and scanned with:
 - **[syft](https://github.com/anchore/syft)** (free, open source, Apache-2.0) – resolved package versions from lockfiles and manifests: npm/yarn/pnpm, pip/poetry/pipenv, Maven/Gradle, Go modules, NuGet, Composer, Gems, Cargo, GitHub Actions and more.
 - **Runtime/technology detection** – `.nvmrc`/`.node-version`/`.python-version`/`.tool-versions`, `package.json` engines, Dockerfile/compose base images, Lambda runtimes (Serverless, SAM, Terraform, CDK), Terraform `required_version` and providers, `*-version` inputs in workflows, `go.mod`, Java/.NET/Python/PHP/Ruby versions.
 - **[grype](https://github.com/anchore/grype)** (free, open source, Apache-2.0, no account) – matches the syft packages against known vulnerabilities from GitHub Security Advisories, NVD and OS feeds, enriched with [EPSS](https://www.first.org/epss/) exploit likelihood and the [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) known-exploited list. Turn off with `vulnerabilities: false` / `--no-vulns`.
+- **Dependabot alerts** – each open alert says whether the vulnerable package is a **direct** or **transitive** dependency and whether it's **runtime** or **development** only, for every ecosystem Dependabot supports (npm, Maven, Gradle, Composer, pip, Go, NuGet, …). They're matched to grype's findings by manifest path and package name. Repositories with Dependabot alerts disabled show "Unknown" – enable alerts (org settings → Code security) to fill them in. Turn off with `dependabot: false` / `--no-dependabot`.
 - **GitHub metadata** – languages, default branch, commit scanned, last push, visibility.
 
 Lockfile versions are what's actually installed; where only a manifest exists the version is the declared range.
@@ -26,7 +27,7 @@ Lockfile versions are what's actually installed; where only a manifest exists th
 
 The default `GITHUB_TOKEN` can only read the calling repository, so give the workflow access to the others using **one** of:
 
-1. **GitHub App (recommended)** – create an app on the organisation with repository permissions **Contents: Read** and **Metadata: Read**, install it on the repositories to scan, then pass `app-client-id` and the `INVENTORY_APP_PRIVATE_KEY` secret.
+1. **GitHub App (recommended)** – create an app on the organisation with repository permissions **Contents: Read**, **Metadata: Read** and **Dependabot alerts: Read** (or set `dependabot: false`, otherwise the token request fails), install it on the repositories to scan, then pass `app-client-id` and the `INVENTORY_APP_PRIVATE_KEY` secret.
 2. **Token** – a fine-grained PAT with the same read permissions, passed as the `INVENTORY_TOKEN` secret.
 
 > [!WARNING]
@@ -48,6 +49,7 @@ The default `GITHUB_TOKEN` can only read the calling repository, so give the wor
 | `syft-version` | syft version | `v1.57.2` |
 | `vulnerabilities` | Match packages against known vulnerabilities with grype | `true` |
 | `grype-version` | grype version (its database is cached between runs) | `v0.122.1` |
+| `dependabot` | Read open Dependabot alerts to label vulnerable packages direct/transitive and runtime/development | `true` |
 
 ### Secrets
 
@@ -154,8 +156,8 @@ Every run's artifact contains `report.html`, a self-contained page (no server ne
 `report.html` adds:
 
 - **Fix first** – known-exploited advisories, then grype's risk score (EPSS likelihood × severity) – and a **most exposed repositories** chart.
-- **Vulnerabilities** explorer – search by CVE/GHSA/package/`package@version`, filter by severity, repository, fix availability, known-exploited and where it was found (App, CI, Docs, Scripts, Tests, Infra – based on the file path), sort by priority/risk/EPSS/CVSS, and export the filtered list as CSV.
-- **Drill-down** – click any advisory or repository to open a side panel: description, CVSS/EPSS/risk, KEV details, every affected package version → fixed version, repository and file (linked to the scanned commit on GitHub), fix hints and references. Panels have shareable links (`report.html#vuln=CVE-2025-30066`, `#repo=dvsa%2Fcvs-defects-service`) and support back/Esc.
+- **Vulnerabilities** explorer – search by CVE/GHSA/package/`package@version`, filter by severity, repository, fix availability, known-exploited, dependency (direct/transitive/unknown), scope (runtime/development) and where it was found (App, CI, Docs, Scripts, Tests, Infra – based on the file path), sort by priority/risk/EPSS/CVSS, and export the filtered list as CSV.
+- **Drill-down** – click any advisory or repository to open a side panel: description, CVSS/EPSS/risk, KEV details, every affected package version → fixed version, repository and file (linked to the scanned commit on GitHub) with a Direct/Transitive/Dev badge and links to the Dependabot alerts, fix hints for direct vs transitive dependencies, and references. Panels have shareable links (`report.html#vuln=CVE-2025-30066`, `#repo=dvsa%2Fcvs-defects-service`) and support back/Esc.
 
 Matches are by package version, not reachability – a finding in a docs site's lockfile or a dev dependency is lower risk than one in the deployed app, which is what the "found in" tag helps with. The Docusaurus page does not show vulnerabilities yet; link to or host `report.html` for those.
 
@@ -198,6 +200,7 @@ open ./inventory-report/report.html
 | `--syft` | Path to syft (or set `SYFT`) | `syft` |
 | `--grype` | Path to grype (or set `GRYPE`) | `grype` |
 | `--no-vulns` | Skip the vulnerability scan | `false` |
+| `--no-dependabot` | Don't read Dependabot alerts (direct/transitive labels) | `false` |
 
 The PDF contains the overview, the known-exploited/critical/high advisories, and the runtime/technology and repository tables; use the HTML report (or `inventory.json`) for package search and vulnerability drill-down.
 
@@ -220,14 +223,16 @@ The PDF contains the overview, the known-exploited/critical/high advisories, and
               "runtimes": [{ "type": "runtime", "name": "node", "version": "18.*", "paths": [".nvmrc"] }],
               "packageCount": 278, "error": null, "scannedAt": "…",
               "vulnerabilities": { "scanned": true, "error": null,
-                                   "counts": { "Critical": 1, "High": 4, "Medium": 2, "Low": 0, "Negligible": 0, "Unknown": 0, "kev": 0, "fixable": 7, "total": 7 } } }],
+                                   "counts": { "Critical": 1, "High": 4, "Medium": 2, "Low": 0, "Negligible": 0, "Unknown": 0, "kev": 0, "fixable": 7, "total": 7 } },
+              "dependabot": { "scanned": true, "error": null, "alerts": 3 } }],
   "paths": ["package-lock.json"],
   "packages": [{ "type": "npm", "name": "lodash", "versions": { "4.17.20": [[0, 0]] },
-                 "advisories": { "4.17.20": [[0, "fixed", "4.17.21"]] } }],
+                 "advisories": { "4.17.20": [[0, "fixed", "4.17.21"]] },
+                 "relationships": { "4.17.20": [[0, 0, "transitive", "runtime", 42]] } }],
   "advisories": [{ "id": "GHSA-35jh-r3h4-6jhm", "aliases": ["CVE-2021-23337"], "severity": "High", "title": "…", "description": "…",
                    "cvss": 7.2, "epss": 0.0123, "epssPercentile": 0.85, "risk": 9.1, "kev": null, "cwes": ["CWE-94"], "urls": ["…"] }],
   "vulnerabilityDb": "2026-12-07T06:29:24Z"
 }
 ```
 
-`packages[].versions[version]` is a list of `[repoIndex, ...pathIndexes]` into `repos` and `paths`. `packages[].advisories[version]` is a list of `[advisoryIndex, fixState, ...fixVersions]` into `advisories`; it applies to every repository using that version whose `vulnerabilities.scanned` is true. `kev` is `{ dateAdded, dueDate, ransomware, requiredAction }` for known-exploited advisories. Runtime `type` is one of `runtime`, `lambda`, `container`, `tooling`, `terraform-provider` or `ci`.
+`packages[].versions[version]` is a list of `[repoIndex, ...pathIndexes]` into `repos` and `paths`. `packages[].advisories[version]` is a list of `[advisoryIndex, fixState, ...fixVersions]` into `advisories`; it applies to every repository using that version whose `vulnerabilities.scanned` is true. `packages[].relationships[version]` is a list of `[repoIndex, pathIndex, relationship, scope, ...dependabotAlertNumbers]` from Dependabot (`relationship` is `direct`, `transitive`, `unknown` or `inconclusive`; `scope` is `runtime`, `development` or `null`) – only packages with an open alert have one. `repos[].dependabot` is present when alerts were requested. `kev` is `{ dateAdded, dueDate, ransomware, requiredAction }` for known-exploited advisories. Runtime `type` is one of `runtime`, `lambda`, `container`, `tooling`, `terraform-provider` or `ci`.

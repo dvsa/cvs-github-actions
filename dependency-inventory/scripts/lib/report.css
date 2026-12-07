@@ -80,6 +80,9 @@ footer { color: var(--muted); font-size: 0.8rem; padding: 2rem 0 3rem; }
 @media (prefers-color-scheme: dark) { .kev { background: #ffd34d; color: #000; } }
 .fix { display: inline-block; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8em; font-weight: 600; color: var(--ok); background: var(--ok-soft); padding: 0.05rem 0.4rem; border-radius: 4px; white-space: nowrap; }
 .loc { display: inline-block; font-size: 0.66rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; padding: 0.05rem 0.35rem; border-radius: 4px; background: var(--code); color: var(--muted); }
+.dep { display: inline-block; font-size: 0.66rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; padding: 0.05rem 0.35rem; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; vertical-align: 1px; }
+.dep-direct { color: var(--accent); } .dep-transitive { color: var(--muted); } .dep-dev { color: var(--ok); } .dep-unknown { color: var(--muted); border-style: dashed; opacity: 0.75; }
+.dep-alert { font-size: 0.75rem; font-weight: 600; } .dep-tags { margin-top: 0.3rem; } .dep-tags:empty { display: none; }
 .loc[data-loc="App"] { background: var(--bad-soft); color: var(--bad); } .loc[data-loc="CI"] { background: var(--warn-soft); color: var(--warn); }
 .summary { color: var(--muted); font-size: 0.82rem; max-width: 34rem; }
 a.stat { color: inherit; display: block; transition: transform 0.1s, border-color 0.1s; } a.stat:hover { text-decoration: none; transform: translateY(-2px); border-color: var(--accent); }
@@ -97,7 +100,7 @@ a.stat { color: inherit; display: block; transition: transform 0.1s, border-colo
 .sev-pills { display: inline-flex; gap: 0.25rem; flex-wrap: wrap; } a.sev-pills:hover { text-decoration: none; filter: brightness(1.1); }
 .sev-pills .sev { min-width: 2.1rem; }
 tr.clickable { cursor: pointer; }
-.vfilters { display: grid; grid-template-columns: 2.2fr 1fr 1.3fr 1fr 1fr; gap: 0.75rem; }
+.vfilters { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.75rem; } .vfilters label:first-child { grid-column: span 2; }
 @media (max-width: 900px) { .vfilters { grid-template-columns: 1fr 1fr; } }
 .vbar { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; justify-content: space-between; margin-top: 0.85rem; }
 .sev-toggles { display: flex; gap: 0.35rem; flex-wrap: wrap; }

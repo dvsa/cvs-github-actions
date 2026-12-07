@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { dependencyKey } from './dependabot.mjs';
 import { SEVERITIES } from './grype.mjs';
 import { compareVersionStrings } from './version-range.mjs';
 
@@ -22,9 +23,13 @@ export async function readScans(dir) {
  * - repos[]: repository metadata, runtimes/technologies and scan errors
  * - paths[]: interned file paths, referenced by index from packages
  * - packages[]: { type, name, versions: { [version]: [[repoIndex, ...pathIndexes]] },
- *                 advisories?: { [version]: [[advisoryIndex, fixState, ...fixVersions]] } }
+ *                 advisories?: { [version]: [[advisoryIndex, fixState, ...fixVersions]] },
+ *                 relationships?: { [version]: [[repoIndex, pathIndex, relationship, scope, ...dependabotAlertNumbers]] } }
+ *   relationships come from Dependabot alerts: relationship is direct|transitive|unknown|inconclusive, scope is
+ *   runtime|development|null. Only packages with an open alert in that repository/manifest have one.
  * - advisories[]: vulnerability details (id, aliases, severity, cvss, epss, kev, description, urls, ...)
  * - repos[].vulnerabilities: { scanned, error, counts: { Critical, High, ..., kev, fixable, total } }
+ * - repos[].dependabot?: { scanned, error, alerts } – present when Dependabot alerts were requested
  */
 export function buildInventory(scans, source = {}) {
 	const sorted = [...scans].sort((a, b) => a.repository.localeCompare(b.repository));
@@ -51,11 +56,17 @@ export function buildInventory(scans, source = {}) {
 	const packages = new Map();
 	const seenMatches = new Set();
 	const repos = sorted.map((scan, repoIndex) => {
+		const dependabot = new Map((scan.dependabot ?? []).map((dependency) => [dependencyKey(dependency.path, dependency.name), dependency]));
 		for (const pkg of scan.packages ?? []) {
 			const key = `${pkg.type}\u0000${pkg.name}`;
 			const entry = packages.get(key) ?? { type: pkg.type, name: pkg.name, versions: {} };
 			(entry.versions[pkg.version] ??= []).push([repoIndex, ...pkg.paths.map(intern)]);
 			packages.set(key, entry);
+			for (const file of pkg.paths) {
+				const dependency = dependabot.get(dependencyKey(file, pkg.name));
+				if (!dependency) continue;
+				((entry.relationships ??= {})[pkg.version] ??= []).push([repoIndex, intern(file), dependency.relationship, dependency.scope, ...dependency.alerts]);
+			}
 		}
 
 		for (const match of scan.matches ?? []) {
@@ -88,6 +99,9 @@ export function buildInventory(scans, source = {}) {
 				error: scan.vulnerabilityError ?? null,
 				counts: Object.fromEntries([...SEVERITIES, 'kev', 'fixable', 'total'].map((key) => [key, 0])),
 			},
+			...(scan.dependabot || scan.dependabotError
+				? { dependabot: { scanned: Array.isArray(scan.dependabot), error: scan.dependabotError ?? null, alerts: (scan.dependabot ?? []).reduce((total, dependency) => total + dependency.alerts.length, 0) } }
+				: {}),
 		};
 	});
 
@@ -201,6 +215,10 @@ export function renderSummary(inventory, { maxRows = 40 } = {}) {
 			`| ${totals.Critical} | ${totals.High} | ${totals.Medium} | ${totals.Low} | ${kev.length} |`,
 			'',
 		);
+		const dependabotOff = inventory.repos.filter((repo) => repo.dependabot && !repo.dependabot.scanned);
+		if (dependabotOff.length > 0) {
+			lines.push(`> ℹ️ Direct/transitive is unknown for ${dependabotOff.length} ${dependabotOff.length === 1 ? 'repository' : 'repositories'} without Dependabot alerts: ${escapeCell(dependabotOff.map((repo) => repo.name).join(', '))}`, '');
+		}
 		if (kev.length > 0) {
 			lines.push('#### 🚨 Known exploited (CISA KEV)', '', '| Advisory | Package | Fix | Repositories |', '| --- | --- | --- | --- |');
 			for (const { advisory, affected, repos } of kev) {

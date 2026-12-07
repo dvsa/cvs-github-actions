@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { normaliseDependabot } from '../lib/dependabot.mjs';
 import { normaliseGrype } from '../lib/grype.mjs';
 import { buildInventory, renderSummary } from '../lib/inventory.mjs';
 import { renderHtmlReport } from '../lib/report.mjs';
@@ -101,6 +102,51 @@ describe('vulnerabilities', () => {
 		assert.ok(html.includes('href="#vuln=GHSA-bbbb"'));
 		assert.ok(html.includes('href="#repo=dvsa%2Fa"'));
 		assert.ok(!renderHtmlReport(buildInventory([{ repository: 'dvsa/c', packages: [lodash] }])).includes('id="vulnerabilities"'));
+		const withDependabot = buildInventory([{ ...scan('dvsa/a', [grypeMatch()]), dependabotError: 'Dependabot alerts are disabled for this repository' }]);
+		assert.ok(renderHtmlReport(withDependabot).includes('unknown for 1 repository without Dependabot alerts:</strong> <span title="Dependabot alerts are disabled for this repository">a</span>'));
+		assert.match(renderSummary(withDependabot), /Direct\/transitive is unknown for 1 repository without Dependabot alerts: dvsa\/a/);
+	});
+});
+
+describe('dependabot relationships', () => {
+	const alert = (number, manifest, name, relationship, scope = 'runtime') => ({ number, dependency: { package: { ecosystem: 'npm', name }, manifest_path: manifest, relationship, scope } });
+
+	it('merges alerts per manifest and package, preferring direct and runtime', () => {
+		const result = normaliseDependabot([
+			alert(7, 'package-lock.json', 'qs', 'transitive', 'development'),
+			alert(3, 'package-lock.json', 'qs', 'direct'),
+			alert(9, 'website/package-lock.json', 'qs', 'transitive'),
+		]);
+		assert.deepEqual(result, [
+			{ path: 'package-lock.json', name: 'qs', ecosystem: 'npm', relationship: 'direct', scope: 'runtime', alerts: [3, 7] },
+			{ path: 'website/package-lock.json', name: 'qs', ecosystem: 'npm', relationship: 'transitive', scope: 'runtime', alerts: [9] },
+		]);
+	});
+
+	it('labels package occurrences by manifest, across ecosystem naming differences', () => {
+		const inventory = buildInventory([
+			{
+				repository: 'dvsa/a',
+				packages: [
+					{ type: 'npm', name: 'qs', version: '6.0.0', paths: ['package-lock.json', 'website/package-lock.json'] },
+					{ type: 'java-archive', name: 'log4j-core', version: '2.14.1', paths: ['pom.xml'] },
+				],
+				dependabot: normaliseDependabot([
+					alert(1, 'website/package-lock.json', 'qs', 'transitive', 'development'),
+					{ number: 2, dependency: { package: { ecosystem: 'maven', name: 'org.apache.logging.log4j:log4j-core' }, manifest_path: 'pom.xml', relationship: 'direct', scope: 'runtime' } },
+				]),
+			},
+			{ repository: 'dvsa/b', packages: [{ type: 'npm', name: 'qs', version: '6.0.0', paths: ['package-lock.json'] }], dependabotError: 'Dependabot alerts are disabled for this repository' },
+			{ repository: 'dvsa/c', packages: [] },
+		]);
+		const [log4j, qs] = inventory.packages;
+		assert.deepEqual(qs.relationships, { '6.0.0': [[0, inventory.paths.indexOf('website/package-lock.json'), 'transitive', 'development', 1]] });
+		assert.deepEqual(log4j.relationships, { '2.14.1': [[0, inventory.paths.indexOf('pom.xml'), 'direct', 'runtime', 2]] });
+		assert.deepEqual(inventory.repos.map((repo) => repo.dependabot), [
+			{ scanned: true, error: null, alerts: 2 },
+			{ scanned: false, error: 'Dependabot alerts are disabled for this repository', alerts: 0 },
+			undefined,
+		]);
 	});
 });
 

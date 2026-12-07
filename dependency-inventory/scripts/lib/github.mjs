@@ -59,6 +59,7 @@ export async function paginate(path) {
 		if (!res.ok) {
 			const error = new Error(`GitHub API ${res.status} for ${next}`);
 			error.status = res.status;
+			error.apiMessage = (await res.json().catch(() => null))?.message ?? null;
 			throw error;
 		}
 		results.push(...(await res.json()));

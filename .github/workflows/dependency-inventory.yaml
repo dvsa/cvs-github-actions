@@ -68,6 +68,10 @@ on:
         description: Version of grype used to match vulnerabilities
         type: string
         default: v0.122.1
+      dependabot:
+        description: Read open Dependabot alerts to label vulnerable packages as direct or transitive dependencies. A GitHub App needs the "Dependabot alerts - Read" permission.
+        type: boolean
+        default: true
     secrets:
       INVENTORY_APP_PRIVATE_KEY:
         description: Private key for the GitHub App given in `app-client-id`
@@ -138,6 +142,7 @@ jobs:
           owner: ${{ inputs.owner || github.repository_owner }}
           permission-contents: read
           permission-metadata: read
+          permission-vulnerability-alerts: ${{ inputs.dependabot && 'read' || '' }}
 
       - name: 🔬 Scan Repositories
         uses: dvsa/cvs-github-actions/dependency-inventory/scan@develop
@@ -148,6 +153,7 @@ jobs:
           syft-version: ${{ inputs.syft-version }}
           vulnerabilities: ${{ inputs.vulnerabilities }}
           grype-version: ${{ inputs.grype-version }}
+          dependabot: ${{ inputs.dependabot }}
 
       - name: 📤 Upload Scan Results
         if: ${{ !cancelled() }}

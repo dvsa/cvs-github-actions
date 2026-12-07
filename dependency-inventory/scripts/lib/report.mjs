@@ -138,6 +138,11 @@ function vulnerabilityOverview(inventory, advisories, short) {
 function vulnerabilitySection(inventory, advisories, short) {
 	const db = inventory.vulnerabilityDb ? new Date(inventory.vulnerabilityDb).toLocaleDateString('en-GB', { dateStyle: 'long', timeZone: 'UTC' }) : null;
 	const notScanned = inventory.repos.filter((repo) => !repo.vulnerabilities?.scanned);
+	const dependabotRead = inventory.repos.some((repo) => repo.dependabot);
+	const dependabotOff = inventory.repos.filter((repo) => repo.dependabot && !repo.dependabot.scanned);
+	const dependabotNote = dependabotRead
+		? ` Direct/transitive comes from Dependabot alerts${dependabotOff.length ? ` – <strong>unknown for ${dependabotOff.length} ${dependabotOff.length === 1 ? 'repository' : 'repositories'} without Dependabot alerts:</strong> ${dependabotOff.map((repo) => `<span title="${escapeHtml(repo.dependabot.error ?? '')}">${escapeHtml(short(repo.name))}</span>`).join(', ')}` : ''}.`
+		: '';
 	const printable = advisories
 		.filter(({ advisory }) => advisory.kev || ['Critical', 'High'].includes(advisory.severity))
 		.map(
@@ -148,13 +153,15 @@ function vulnerabilitySection(inventory, advisories, short) {
 	return `
 <section id="vulnerabilities">
 <h2>Vulnerabilities</h2>
-<p class="muted db-note">Matched by <a href="https://github.com/anchore/grype">grype</a> against GitHub Security Advisories, NVD, CISA KEV and EPSS${db ? ` · database built ${escapeHtml(db)}` : ''}.${notScanned.length ? ` <strong>Not scanned:</strong> ${notScanned.map((repo) => escapeHtml(short(repo.name))).join(', ')}.` : ''}</p>
+<p class="muted db-note">Matched by <a href="https://github.com/anchore/grype">grype</a> against GitHub Security Advisories, NVD, CISA KEV and EPSS${db ? ` · database built ${escapeHtml(db)}` : ''}.${notScanned.length ? ` <strong>Not scanned:</strong> ${notScanned.map((repo) => escapeHtml(short(repo.name))).join(', ')}.` : ''}${dependabotNote}</p>
 <div class="no-print">
 <div class="card">
 <div class="vfilters filters">
 <label>Search<input id="vq" type="search" placeholder="CVE, GHSA, package, package@version or keyword" autocomplete="off"></label>
 <label>Repository<select id="vrepo"><option value="">All repositories</option></select></label>
 <label>Found in<select id="vloc"><option value="">Anywhere</option></select></label>
+<label>Dependency<select id="vdep"><option value="">Any</option><option value="direct">Direct</option><option value="transitive">Transitive</option><option value="unknown">Unknown</option></select></label>
+<label>Scope<select id="vscope"><option value="">Any</option><option value="runtime">Runtime</option><option value="development">Development</option></select></label>
 <label>Fix<select id="vfix"><option value="">Any</option><option value="fixable">Fix available</option><option value="unfixable">No fix yet</option></select></label>
 <label>Sort by<select id="vsort"><option value="priority">Priority</option><option value="risk">Risk score</option><option value="epss">Exploit likelihood (EPSS)</option><option value="cvss">CVSS</option><option value="repos">Repositories affected</option></select></label>
 </div>

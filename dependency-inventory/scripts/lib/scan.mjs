@@ -3,6 +3,7 @@ import { promises as fs, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { fetchDependabotAlerts, normaliseDependabot } from './dependabot.mjs';
 import { getToken, requestJson } from './github.mjs';
 import { extractRuntimes } from './runtimes.mjs';
 import { normaliseGrype } from './grype.mjs';
@@ -11,7 +12,7 @@ import { normaliseSyft } from './syft.mjs';
 const exec = promisify(execFile);
 const TIMEOUT_MS = 15 * 60 * 1000;
 
-async function scanRepository(repository, { syft, grype, workDir, serverUrl, token }) {
+async function scanRepository(repository, { syft, grype, dependabot, workDir, serverUrl, token }) {
 	const basicAuth = Buffer.from(`x-access-token:${token}`).toString('base64');
 	const redact = (text) => String(text).replaceAll(token, '***').replaceAll(basicAuth, '***');
 	const result = { repository, scannedAt: new Date().toISOString(), languages: [], runtimes: [], packages: [] };
@@ -74,6 +75,14 @@ async function scanRepository(repository, { syft, grype, workDir, serverUrl, tok
 				result.vulnerabilityError = redact(error.stderr || error.message).trim().split('\n')[0];
 			}
 		}
+
+		if (dependabot) {
+			try {
+				result.dependabot = normaliseDependabot(await fetchDependabotAlerts(meta.full_name));
+			} catch (error) {
+				result.dependabotError = redact(error.message);
+			}
+		}
 	} catch (error) {
 		result.error = redact(error.status === 404 ? 'Repository not found or token lacks access' : error.stderr || error.message)
 			.trim()
@@ -93,13 +102,15 @@ export async function updateGrypeDb(grype) {
 
 /**
  * Scans repositories in parallel, writing one JSON result per repository into outputDir.
- * Pass `grype` (a path to the binary) to also match packages against known vulnerabilities.
+ * Pass `grype` (a path to the binary) to also match packages against known vulnerabilities, and `dependabot` to read
+ * open Dependabot alerts (which say whether each vulnerable package is a direct or transitive dependency).
  */
-export async function scanRepositories(repositories, { outputDir, syft = 'syft', grype = null, concurrency = 3, onResult = () => {} }) {
+export async function scanRepositories(repositories, { outputDir, syft = 'syft', grype = null, dependabot = false, concurrency = 3, onResult = () => {} }) {
 	if (grype) await updateGrypeDb(grype);
 	const options = {
 		syft,
 		grype,
+		dependabot,
 		token: getToken(),
 		serverUrl: process.env.GITHUB_SERVER_URL || 'https://github.com',
 		workDir: await fs.mkdtemp(path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'dependency-inventory-')),
