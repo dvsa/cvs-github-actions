@@ -22,6 +22,8 @@ on:
           cvs-test-number-service
           cvs-test-result-service
           cvs-test-types-service
+          cvs-tf
+          cvs-tf-data
       owner:
         description: Owner used for entries without an `owner/` prefix (defaults to the calling repository owner)
         type: string
