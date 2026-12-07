@@ -35,7 +35,7 @@ The default `GITHUB_TOKEN` can only read the calling repository, so give the wor
 
 | Name | Description | Default |
 | --- | --- | --- |
-| `repositories` | **Required.** Repositories separated by newlines, commas or spaces. Supports `repo`, `owner/repo`, globs (`cvs-svc-*`, `dvsa/*`), exclusions (`!cvs-svc-legacy-*`) and `#` comments | |
+| `repositories` | Repositories separated by newlines, commas or spaces. Supports `repo`, `owner/repo`, globs (`cvs-svc-*`, `dvsa/*`), exclusions (`!cvs-svc-legacy-*`) and `#` comments | the 13 `cvs-*-service` repositories |
 | `owner` | Owner for entries without an `owner/` prefix | calling repository owner |
 | `include-archived` | Include archived repositories when expanding globs | `false` |
 | `batch-size` | Repositories per matrix job (raised automatically to stay under 256 jobs) | `10` |
@@ -89,11 +89,11 @@ jobs:
     uses: dvsa/cvs-github-actions/.github/workflows/dependency-inventory.yaml@develop
     with:
       app-client-id: ${{ vars.INVENTORY_APP_CLIENT_ID }}
-      repositories: |
-        cvs-svc-*
-        cvs-tsk-*
-        cvs-app-*
-        !cvs-svc-legacy-*   # archived service
+      # Optional - defaults to the cvs-*-service repositories
+      # repositories: |
+      #   cvs-*-service
+      #   cvs-svc-*
+      #   !cvs-svc-legacy-*   # archived service
     secrets:
       INVENTORY_APP_PRIVATE_KEY: ${{ secrets.INVENTORY_APP_PRIVATE_KEY }}
 

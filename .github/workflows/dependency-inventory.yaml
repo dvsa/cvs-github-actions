@@ -5,9 +5,23 @@ on:
       repositories:
         description: |
           Repositories to scan, separated by newlines, commas or spaces. Supports `repo` (uses `owner`), `owner/repo`,
-          globs (`cvs-svc-*`, `dvsa/*`) and exclusions (`!cvs-svc-legacy-*`).
+          globs (`cvs-svc-*`, `dvsa/*`) and exclusions (`!cvs-svc-legacy-*`). Defaults to the CVS services.
         type: string
-        required: true
+        required: false
+        default: |
+          cvs-config-service
+          cvs-data-transformation-service
+          cvs-defects-service
+          cvs-documents-service
+          cvs-enquiry-service
+          cvs-guardduty-service
+          cvs-outbox-service
+          cvs-reference-data-service
+          cvs-tech-record-service
+          cvs-test-facility-service
+          cvs-test-number-service
+          cvs-test-result-service
+          cvs-test-types-service
       owner:
         description: Owner used for entries without an `owner/` prefix (defaults to the calling repository owner)
         type: string
