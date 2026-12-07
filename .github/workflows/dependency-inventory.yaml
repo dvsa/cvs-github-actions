@@ -60,6 +60,14 @@ on:
         description: Version of syft used to catalogue packages
         type: string
         default: v1.57.2
+      vulnerabilities:
+        description: Match packages against known vulnerabilities (grype) and include them in the report
+        type: boolean
+        default: true
+      grype-version:
+        description: Version of grype used to match vulnerabilities
+        type: string
+        default: v0.122.1
     secrets:
       INVENTORY_APP_PRIVATE_KEY:
         description: Private key for the GitHub App given in `app-client-id`
@@ -138,6 +146,8 @@ jobs:
           token: ${{ steps.app-token.outputs.token || secrets.INVENTORY_TOKEN || github.token }}
           output-dir: ${{ runner.temp }}/dependency-inventory-scan
           syft-version: ${{ inputs.syft-version }}
+          vulnerabilities: ${{ inputs.vulnerabilities }}
+          grype-version: ${{ inputs.grype-version }}
 
       - name: 📤 Upload Scan Results
         if: ${{ !cancelled() }}

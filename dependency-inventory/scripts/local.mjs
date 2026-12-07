@@ -5,6 +5,7 @@
  *   node dependency-inventory/scripts/local.mjs --repos 'cvs-*,!cvs-svc-legacy' --owner dvsa --pdf
  *
  * Requires git, syft (https://github.com/anchore/syft, e.g. `brew install syft`) and either GH_TOKEN or the gh CLI.
+ * Vulnerabilities are included when grype (https://github.com/anchore/grype, e.g. `brew install grype`) is installed.
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, promises as fs } from 'node:fs';
@@ -26,14 +27,17 @@ const { values: args } = parseArgs({
 		'include-archived': { type: 'boolean', default: false },
 		pdf: { type: 'boolean', default: false },
 		syft: { type: 'string', default: process.env.SYFT || 'syft' },
+		grype: { type: 'string', default: process.env.GRYPE || 'grype' },
+		'no-vulns': { type: 'boolean', default: false },
 		help: { type: 'boolean', short: 'h', default: false },
 	},
 });
 
-const USAGE = `Usage: node local.mjs --repos <list> [--owner dvsa] [--out dir] [--title text] [--pdf] [--include-archived] [--concurrency 6] [--syft path]
+const USAGE = `Usage: node local.mjs --repos <list> [--owner dvsa] [--out dir] [--title text] [--pdf] [--include-archived] [--concurrency 6] [--syft path] [--grype path] [--no-vulns]
 
-  --repos   Repositories/globs separated by commas or spaces, e.g. 'cvs-svc-*,cvs-app-mobile,!cvs-svc-legacy'
-  --pdf     Also print report.html to report.pdf using a local Chrome/Chromium (set CHROME_PATH to override)`;
+  --repos     Repositories/globs separated by commas or spaces, e.g. 'cvs-svc-*,cvs-app-mobile,!cvs-svc-legacy'
+  --pdf       Also print report.html to report.pdf using a local Chrome/Chromium (set CHROME_PATH to override)
+  --no-vulns  Skip the grype vulnerability scan`;
 
 function findChrome() {
 	const candidates = [
@@ -68,10 +72,20 @@ async function run() {
 		throw new Error(`syft not found ("${args.syft}"). Install it with \`brew install syft\` or see https://github.com/anchore/syft#installation.`);
 	}
 
+	let grype = null;
+	if (!args['no-vulns']) {
+		try {
+			execFileSync(args.grype, ['version'], { stdio: 'ignore' });
+			grype = args.grype;
+		} catch {
+			console.warn(`grype not found ("${args.grype}") – skipping the vulnerability scan. Install it with \`brew install grype\`.`);
+		}
+	}
+
 	const entries = parseEntries(args.repos, args.owner);
 	const repositories = await resolveRepositories(entries, (owner) => listOwnerRepos(owner, { includeArchived: args['include-archived'] }));
 	if (repositories.length === 0) throw new Error('No repositories matched.');
-	console.log(`Scanning ${repositories.length} repositories…`);
+	console.log(`Scanning ${repositories.length} repositories${grype ? ' (with vulnerabilities – the first run downloads the grype database)' : ''}…`);
 
 	const outDir = path.resolve(args.out);
 	const scanDir = await fs.mkdtemp(path.join(os.tmpdir(), 'dependency-inventory-scan-'));
@@ -80,10 +94,12 @@ async function run() {
 		const scans = await scanRepositories(repositories, {
 			outputDir: scanDir,
 			syft: args.syft,
+			grype,
 			concurrency: Number.parseInt(args.concurrency, 10) || 6,
 			onResult: (result) => {
 				done++;
-				const status = result.error ? `✖ ${result.error}` : `✔ ${result.packages.length} packages`;
+				const vulns = result.matches ? `, ${Object.keys(result.advisories).length} advisories` : result.vulnerabilityError ? ` (vulnerability scan failed: ${result.vulnerabilityError})` : '';
+				const status = result.error ? `✖ ${result.error}` : `✔ ${result.packages.length} packages${vulns}`;
 				console.log(`[${done}/${repositories.length}] ${result.repository} ${status}`);
 			},
 		});

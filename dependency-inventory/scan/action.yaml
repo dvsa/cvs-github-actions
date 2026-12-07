@@ -1,5 +1,5 @@
 name: Dependency Inventory - Scan Repositories
-description: Clones repositories and records their packages (via syft), runtimes and technologies
+description: Clones repositories and records their packages (via syft), runtimes, technologies and known vulnerabilities (via grype)
 
 inputs:
   repositories:
@@ -16,6 +16,14 @@ inputs:
     description: Version of syft to use
     required: false
     default: v1.57.2
+  vulnerabilities:
+    description: Match packages against known vulnerabilities with grype
+    required: false
+    default: 'true'
+  grype-version:
+    description: Version of grype to use
+    required: false
+    default: v0.122.1
   concurrency:
     description: Number of repositories to scan in parallel
     required: false
@@ -35,6 +43,14 @@ runs:
       with:
         syft-version: ${{ inputs.syft-version }}
 
+    - name: 📥 Download Grype
+      id: grype
+      if: inputs.vulnerabilities == 'true'
+      uses: anchore/scan-action/download-grype@v7.4.3
+      with:
+        grype-version: ${{ inputs.grype-version }}
+        cache-db: true
+
     - name: 🔬 Scan Repositories
       shell: bash
       env:
@@ -42,5 +58,6 @@ runs:
         INPUT_REPOSITORIES: ${{ inputs.repositories }}
         INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
         INPUT_SYFT: ${{ steps.syft.outputs.cmd }}
+        INPUT_GRYPE: ${{ steps.grype.outputs.cmd }}
         INPUT_CONCURRENCY: ${{ inputs.concurrency }}
       run: node "$GITHUB_ACTION_PATH/../scripts/scan.mjs"

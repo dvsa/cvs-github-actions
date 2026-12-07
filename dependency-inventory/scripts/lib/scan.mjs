@@ -5,17 +5,19 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { getToken, requestJson } from './github.mjs';
 import { extractRuntimes } from './runtimes.mjs';
+import { normaliseGrype } from './grype.mjs';
 import { normaliseSyft } from './syft.mjs';
 
 const exec = promisify(execFile);
 const TIMEOUT_MS = 15 * 60 * 1000;
 
-async function scanRepository(repository, { syft, workDir, serverUrl, token }) {
+async function scanRepository(repository, { syft, grype, workDir, serverUrl, token }) {
 	const basicAuth = Buffer.from(`x-access-token:${token}`).toString('base64');
 	const redact = (text) => String(text).replaceAll(token, '***').replaceAll(basicAuth, '***');
 	const result = { repository, scannedAt: new Date().toISOString(), languages: [], runtimes: [], packages: [] };
 	const dir = await fs.mkdtemp(path.join(workDir, 'repo-'));
 	const sbomFile = `${dir}.syft.json`;
+	const grypeFile = `${dir}.grype.json`;
 	try {
 		const meta = await requestJson(`/repos/${repository}`);
 		Object.assign(result, {
@@ -58,6 +60,20 @@ async function scanRepository(repository, { syft, workDir, serverUrl, token }) {
 		const sbom = JSON.parse(await fs.readFile(sbomFile, 'utf8'));
 		result.packages = normaliseSyft(sbom, [dir, realpathSync(dir)]);
 		result.runtimes = await extractRuntimes(dir);
+
+		if (grype) {
+			try {
+				await exec(grype, [`sbom:${sbomFile}`, '--quiet', '--output', 'json', '--file', grypeFile], {
+					cwd: dir,
+					timeout: TIMEOUT_MS,
+					env: { ...process.env, GRYPE_CHECK_FOR_APP_UPDATE: 'false', GRYPE_DB_AUTO_UPDATE: 'false' },
+				});
+				const { db, advisories, matches } = normaliseGrype(JSON.parse(await fs.readFile(grypeFile, 'utf8')));
+				Object.assign(result, { vulnerabilityDb: db, advisories, matches });
+			} catch (error) {
+				result.vulnerabilityError = redact(error.stderr || error.message).trim().split('\n')[0];
+			}
+		}
 	} catch (error) {
 		result.error = redact(error.status === 404 ? 'Repository not found or token lacks access' : error.stderr || error.message)
 			.trim()
@@ -65,14 +81,25 @@ async function scanRepository(repository, { syft, workDir, serverUrl, token }) {
 	} finally {
 		await fs.rm(dir, { recursive: true, force: true });
 		await fs.rm(sbomFile, { force: true });
+		await fs.rm(grypeFile, { force: true });
 	}
 	return result;
 }
 
-/** Scans repositories in parallel, writing one JSON result per repository into outputDir. */
-export async function scanRepositories(repositories, { outputDir, syft = 'syft', concurrency = 3, onResult = () => {} }) {
+/** Downloads/updates the grype vulnerability database once, so parallel scans don't race to update it. */
+export async function updateGrypeDb(grype) {
+	await exec(grype, ['db', 'update'], { timeout: TIMEOUT_MS, env: { ...process.env, GRYPE_CHECK_FOR_APP_UPDATE: 'false' } });
+}
+
+/**
+ * Scans repositories in parallel, writing one JSON result per repository into outputDir.
+ * Pass `grype` (a path to the binary) to also match packages against known vulnerabilities.
+ */
+export async function scanRepositories(repositories, { outputDir, syft = 'syft', grype = null, concurrency = 3, onResult = () => {} }) {
+	if (grype) await updateGrypeDb(grype);
 	const options = {
 		syft,
+		grype,
 		token: getToken(),
 		serverUrl: process.env.GITHUB_SERVER_URL || 'https://github.com',
 		workDir: await fs.mkdtemp(path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'dependency-inventory-')),

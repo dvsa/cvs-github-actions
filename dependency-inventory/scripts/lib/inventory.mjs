@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { SEVERITIES } from './grype.mjs';
 import { compareVersionStrings } from './version-range.mjs';
 
 export const SCHEMA_VERSION = 1;
@@ -20,7 +21,10 @@ export async function readScans(dir) {
  * Shape (schemaVersion 1):
  * - repos[]: repository metadata, runtimes/technologies and scan errors
  * - paths[]: interned file paths, referenced by index from packages
- * - packages[]: { type, name, versions: { [version]: [[repoIndex, ...pathIndexes]] } }
+ * - packages[]: { type, name, versions: { [version]: [[repoIndex, ...pathIndexes]] },
+ *                 advisories?: { [version]: [[advisoryIndex, fixState, ...fixVersions]] } }
+ * - advisories[]: vulnerability details (id, aliases, severity, cvss, epss, kev, description, urls, ...)
+ * - repos[].vulnerabilities: { scanned, error, counts: { Critical, High, ..., kev, fixable, total } }
  */
 export function buildInventory(scans, source = {}) {
 	const sorted = [...scans].sort((a, b) => a.repository.localeCompare(b.repository));
@@ -34,7 +38,18 @@ export function buildInventory(scans, source = {}) {
 		return pathIndex.get(value);
 	};
 
+	const advisories = [];
+	const advisoryIndex = new Map();
+	const internAdvisory = (advisory) => {
+		if (!advisoryIndex.has(advisory.id)) {
+			advisoryIndex.set(advisory.id, advisories.length);
+			advisories.push(advisory);
+		}
+		return advisoryIndex.get(advisory.id);
+	};
+
 	const packages = new Map();
+	const seenMatches = new Set();
 	const repos = sorted.map((scan, repoIndex) => {
 		for (const pkg of scan.packages ?? []) {
 			const key = `${pkg.type}\u0000${pkg.name}`;
@@ -42,6 +57,19 @@ export function buildInventory(scans, source = {}) {
 			(entry.versions[pkg.version] ??= []).push([repoIndex, ...pkg.paths.map(intern)]);
 			packages.set(key, entry);
 		}
+
+		for (const match of scan.matches ?? []) {
+			const details = scan.advisories?.[match.id];
+			const entry = packages.get(`${match.type}\u0000${match.name}`);
+			if (!details || !entry?.versions[match.version]) continue;
+			const index = internAdvisory(details);
+			const matchKey = `${match.type}\u0000${match.name}\u0000${match.version}\u0000${match.id}`;
+			if (!seenMatches.has(matchKey)) {
+				seenMatches.add(matchKey);
+				((entry.advisories ??= {})[match.version] ??= []).push([index, match.fixState, ...match.fixVersions]);
+			}
+		}
+
 		return {
 			name: scan.repository,
 			url: scan.url ?? null,
@@ -55,7 +83,34 @@ export function buildInventory(scans, source = {}) {
 			packageCount: scan.packages?.length ?? 0,
 			error: scan.error ?? null,
 			scannedAt: scan.scannedAt ?? null,
+			vulnerabilities: {
+				scanned: Array.isArray(scan.matches),
+				error: scan.vulnerabilityError ?? null,
+				counts: Object.fromEntries([...SEVERITIES, 'kev', 'fixable', 'total'].map((key) => [key, 0])),
+			},
 		};
+	});
+
+	// Advisories belong to a package version, so every scanned repository using that version is affected.
+	const repoAdvisories = repos.map(() => new Map());
+	for (const entry of packages.values()) {
+		for (const [version, list] of Object.entries(entry.advisories ?? {})) {
+			for (const [repoIndex] of entry.versions[version]) {
+				if (!repos[repoIndex].vulnerabilities.scanned) continue;
+				for (const [index, , ...fixVersions] of list) {
+					repoAdvisories[repoIndex].set(index, (repoAdvisories[repoIndex].get(index) ?? false) || fixVersions.length > 0);
+				}
+			}
+		}
+	}
+	repoAdvisories.forEach((found, repoIndex) => {
+		const counts = repos[repoIndex].vulnerabilities.counts;
+		for (const [index, fixable] of found) {
+			counts[advisories[index].severity] += 1;
+			counts.total += 1;
+			if (advisories[index].kev) counts.kev += 1;
+			if (fixable) counts.fixable += 1;
+		}
 	});
 
 	const packageList = [...packages.values()]
@@ -72,6 +127,8 @@ export function buildInventory(scans, source = {}) {
 		repos,
 		paths,
 		packages: packageList,
+		advisories,
+		vulnerabilityDb: sorted.map((scan) => scan.vulnerabilityDb).filter(Boolean).sort()[0] ?? null,
 	};
 }
 
@@ -92,6 +149,34 @@ export function groupRuntimes(inventory, types = null) {
 	return [...groups.values()].sort((a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name) || compareVersionStrings(a.version, b.version));
 }
 
+/**
+ * Lists each advisory with the package versions it affects, sorted by priority (known exploited, severity, risk):
+ * [{ advisory, affected: [{ type, name, version, fixState, fixVersions, repos: Set<repoIndex> }], repos: Set<repoIndex> }]
+ */
+export function indexAdvisories(inventory) {
+	const entries = (inventory.advisories ?? []).map((advisory) => ({ advisory, affected: [], repos: new Set() }));
+	for (const pkg of inventory.packages) {
+		for (const [version, list] of Object.entries(pkg.advisories ?? {})) {
+			const repos = new Set(pkg.versions[version].map(([repo]) => repo).filter((repo) => inventory.repos[repo].vulnerabilities?.scanned));
+			for (const [index, fixState, ...fixVersions] of list) {
+				entries[index].affected.push({ type: pkg.type, name: pkg.name, version, fixState, fixVersions, repos });
+				repos.forEach((repo) => entries[index].repos.add(repo));
+			}
+		}
+	}
+	return entries.sort(compareAdvisories);
+}
+
+export function compareAdvisories(a, b) {
+	return (
+		Number(Boolean(b.advisory.kev)) - Number(Boolean(a.advisory.kev)) ||
+		SEVERITIES.indexOf(a.advisory.severity) - SEVERITIES.indexOf(b.advisory.severity) ||
+		(b.advisory.risk ?? 0) - (a.advisory.risk ?? 0) ||
+		b.repos.size - a.repos.size ||
+		a.advisory.id.localeCompare(b.advisory.id)
+	);
+}
+
 export function renderSummary(inventory, { maxRows = 40 } = {}) {
 	const failed = inventory.repos.filter((repo) => repo.error);
 	const occurrences = inventory.packages.reduce((total, pkg) => total + Object.keys(pkg.versions).length, 0);
@@ -103,6 +188,39 @@ export function renderSummary(inventory, { maxRows = 40 } = {}) {
 		`| ${inventory.repos.length} | ${inventory.repos.length - failed.length} | ${failed.length} | ${inventory.packages.length} | ${occurrences} |`,
 		'',
 	];
+
+	if (inventory.advisories?.length) {
+		const totals = Object.fromEntries(SEVERITIES.map((severity) => [severity, 0]));
+		inventory.advisories.forEach((advisory) => (totals[advisory.severity] += 1));
+		const kev = indexAdvisories(inventory).filter((entry) => entry.advisory.kev);
+		lines.push(
+			'### 🛡️ Vulnerabilities',
+			'',
+			`| Critical | High | Medium | Low | Known exploited |`,
+			`| --- | --- | --- | --- | --- |`,
+			`| ${totals.Critical} | ${totals.High} | ${totals.Medium} | ${totals.Low} | ${kev.length} |`,
+			'',
+		);
+		if (kev.length > 0) {
+			lines.push('#### 🚨 Known exploited (CISA KEV)', '', '| Advisory | Package | Fix | Repositories |', '| --- | --- | --- | --- |');
+			for (const { advisory, affected, repos } of kev) {
+				const packages = [...new Set(affected.map((entry) => `${entry.name}@${entry.version}`))].join(', ');
+				const fixes = [...new Set(affected.flatMap((entry) => entry.fixVersions))].join(', ') || 'none';
+				const names = [...repos].map((repo) => inventory.repos[repo].name).join(', ');
+				lines.push(`| ${escapeCell([advisory.id, ...advisory.aliases].join(' / '))} | ${escapeCell(packages)} | ${escapeCell(fixes)} | ${escapeCell(names)} |`);
+			}
+			lines.push('');
+		}
+		const exposed = inventory.repos.filter((repo) => repo.vulnerabilities?.counts.total).sort((a, b) => b.vulnerabilities.counts.Critical - a.vulnerabilities.counts.Critical || b.vulnerabilities.counts.High - a.vulnerabilities.counts.High);
+		if (exposed.length > 0) {
+			lines.push('| Repository | Critical | High | Medium | Low | Fixable |', '| --- | --- | --- | --- | --- | --- |');
+			for (const repo of exposed.slice(0, maxRows)) {
+				const counts = repo.vulnerabilities.counts;
+				lines.push(`| ${escapeCell(repo.name)} | ${counts.Critical} | ${counts.High} | ${counts.Medium} | ${counts.Low} | ${counts.fixable}/${counts.total} |`);
+			}
+			lines.push('');
+		}
+	}
 
 	const rows = groupRuntimes(inventory, ['runtime', 'lambda']);
 	if (rows.length > 0) {

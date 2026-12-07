@@ -1,9 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { groupRuntimes } from './inventory.mjs';
+import { groupRuntimes, indexAdvisories } from './inventory.mjs';
+import { SEVERITIES } from './grype.mjs';
 import { compareVersionStrings } from './version-range.mjs';
 
-const versionRangeSource = readFileSync(fileURLToPath(new URL('./version-range.mjs', import.meta.url)), 'utf8').replace(/^export /gm, '');
+const readSibling = (name) => readFileSync(fileURLToPath(new URL(name, import.meta.url)), 'utf8');
+const versionRangeSource = readSibling('./version-range.mjs').replace(/^export /gm, '');
+const STYLES = readSibling('./report.css');
+const SCRIPT = readSibling('./report.client.js');
 
 const escapeHtml = (value) =>
 	String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -11,6 +15,21 @@ const escapeHtml = (value) =>
 const stripOperator = (version) => version.replace(/^(latest:)?[\s^~<>=v]*/, '');
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+const sevBadge = (severity) => `<span class="sev s-${escapeHtml(severity.toLowerCase())}">${escapeHtml(severity)}</span>`;
+const KEV_BADGE = '<span class="kev" title="Listed in the CISA Known Exploited Vulnerabilities catalogue">Known exploited</span>';
+const vulnHref = (id) => `#vuln=${encodeURIComponent(id)}`;
+const repoHref = (repo) => `#repo=${encodeURIComponent(repo.name)}`;
+const MAIN_SEVERITIES = SEVERITIES.slice(0, 4);
+
+const fixVersions = (affected) => {
+	const fixes = [...new Set(affected.flatMap((entry) => entry.fixVersions))];
+	return fixes.length ? fixes.map((fix) => `<span class="fix">${escapeHtml(fix)}</span>`).join(' ') : '<span class="muted">No fix yet</span>';
+};
+const packageLabels = (affected, max = 3) => {
+	const labels = [...new Set(affected.map((entry) => `${entry.name}@${entry.version}`))];
+	return labels.slice(0, max).map((label) => `<code>${escapeHtml(label)}</code>`).join(' ') + (labels.length > max ? ` <span class="muted">+${labels.length - max}</span>` : '');
+};
 
 const TYPE_LABELS = {
 	runtime: 'Runtimes',
@@ -36,7 +55,7 @@ function repoChip(repo, short, paths = []) {
 		: `<span class="chip" title="${escapeHtml(title)}">${label}</span>`;
 }
 
-function overview(inventory, short) {
+function overview(inventory, short, vulnerabilities) {
 	const cards = new Map();
 	for (const group of groupRuntimes(inventory, ['runtime', 'lambda', 'tooling'])) {
 		const key = group.type === 'lambda' ? 'AWS Lambda' : group.name;
@@ -78,9 +97,86 @@ function overview(inventory, short) {
 	return `
 <section id="overview">
 <h2>At a glance</h2>
+${vulnerabilities}
 ${runtimeCards ? `<div class="grid">${runtimeCards}</div>` : '<p class="muted">No runtimes detected.</p>'}
 ${fragmented ? `<div class="card"><h3>Packages running in the most versions</h3><p class="muted">Version drift makes patching slower – these are the packages to standardise first.</p><div class="table-wrap"><table><thead><tr><th>Package</th><th>Type</th><th class="num">Versions</th><th class="num">Repos</th><th>In use</th></tr></thead><tbody>${fragmented}</tbody></table></div></div>` : ''}
 </section>`;
+}
+
+/** "Fix first" list and per-repository severity bars for the overview. */
+function vulnerabilityOverview(inventory, advisories, short) {
+	const fixFirst = [...advisories]
+		.sort((a, b) => Number(Boolean(b.advisory.kev)) - Number(Boolean(a.advisory.kev)) || (b.advisory.risk ?? 0) - (a.advisory.risk ?? 0))
+		.slice(0, 10)
+		.map(
+			({ advisory, affected, repos }) =>
+				`<tr class="clickable" data-vuln="${escapeHtml(advisory.id)}"><td>${sevBadge(advisory.severity)}</td><td class="nowrap"><a href="${escapeHtml(vulnHref(advisory.id))}"><strong>${escapeHtml(advisory.id)}</strong></a>${advisory.kev ? `<div>${KEV_BADGE}</div>` : ''}</td><td>${packageLabels(affected, 2)} → ${fixVersions(affected)}<div class="summary">${escapeHtml(advisory.title ?? '')}</div></td><td class="num">${repos.size}</td></tr>`,
+		)
+		.join('');
+	const exposed = inventory.repos
+		.filter((repo) => repo.vulnerabilities?.counts.total)
+		.sort((a, b) => MAIN_SEVERITIES.reduce((result, severity) => result || b.vulnerabilities.counts[severity] - a.vulnerabilities.counts[severity], 0));
+	const max = Math.max(1, ...exposed.map((repo) => repo.vulnerabilities.counts.total));
+	const bars = exposed
+		.map((repo) => {
+			const counts = repo.vulnerabilities.counts;
+			const segments = SEVERITIES.filter((severity) => counts[severity])
+				.map((severity) => `<span class="s-${severity.toLowerCase()}" style="width:${((counts[severity] / max) * 100).toFixed(2)}%" title="${counts[severity]} ${severity}"></span>`)
+				.join('');
+			return `<li><a href="${escapeHtml(repoHref(repo))}"><span class="name">${escapeHtml(short(repo.name))}</span><span class="sevbar">${segments}</span><span class="muted">${counts.Critical ? `<strong>${counts.Critical}C</strong> · ` : ''}${counts.total}</span></a></li>`;
+		})
+		.join('');
+	const legend = MAIN_SEVERITIES.map((severity) => `<span><i class="s-${severity.toLowerCase()}"></i>${severity}</span>`).join('');
+	return `<div class="vuln-glance">
+<div class="card"><h3>Fix first</h3><p class="muted">Known-exploited first, then grype’s risk score (exploit likelihood × severity). Click for details.</p>${
+		fixFirst ? `<div class="table-wrap"><table><thead><tr><th>Severity</th><th>Advisory</th><th>Package → fix</th><th class="num">Repos</th></tr></thead><tbody>${fixFirst}</tbody></table></div>` : '<p>No known vulnerabilities. 🎉</p>'
+	}</div>
+<div class="card"><h3>Most exposed repositories</h3><p class="muted">Unique advisories per repository. Click a repository to drill in.</p>${bars ? `<ul class="exposed">${bars}</ul><div class="legend">${legend}</div>` : '<p>No known vulnerabilities. 🎉</p>'}</div>
+</div>`;
+}
+
+function vulnerabilitySection(inventory, advisories, short) {
+	const db = inventory.vulnerabilityDb ? new Date(inventory.vulnerabilityDb).toLocaleDateString('en-GB', { dateStyle: 'long', timeZone: 'UTC' }) : null;
+	const notScanned = inventory.repos.filter((repo) => !repo.vulnerabilities?.scanned);
+	const printable = advisories
+		.filter(({ advisory }) => advisory.kev || ['Critical', 'High'].includes(advisory.severity))
+		.map(
+			({ advisory, affected, repos }) =>
+				`<tr><td>${sevBadge(advisory.severity)}</td><td><strong>${escapeHtml(advisory.id)}</strong>${advisory.kev ? `<div>${KEV_BADGE}</div>` : ''}${advisory.aliases.length ? `<div class="muted mono">${escapeHtml(advisory.aliases.join(', '))}</div>` : ''}</td><td>${packageLabels(affected, 4)}</td><td>${fixVersions(affected)}</td><td class="repo-list">${escapeHtml([...repos].map((repo) => short(inventory.repos[repo].name)).sort().join(', '))}</td></tr>`,
+		)
+		.join('');
+	return `
+<section id="vulnerabilities">
+<h2>Vulnerabilities</h2>
+<p class="muted db-note">Matched by <a href="https://github.com/anchore/grype">grype</a> against GitHub Security Advisories, NVD, CISA KEV and EPSS${db ? ` · database built ${escapeHtml(db)}` : ''}.${notScanned.length ? ` <strong>Not scanned:</strong> ${notScanned.map((repo) => escapeHtml(short(repo.name))).join(', ')}.` : ''}</p>
+<div class="no-print">
+<div class="card">
+<div class="vfilters filters">
+<label>Search<input id="vq" type="search" placeholder="CVE, GHSA, package, package@version or keyword" autocomplete="off"></label>
+<label>Repository<select id="vrepo"><option value="">All repositories</option></select></label>
+<label>Found in<select id="vloc"><option value="">Anywhere</option></select></label>
+<label>Fix<select id="vfix"><option value="">Any</option><option value="fixable">Fix available</option><option value="unfixable">No fix yet</option></select></label>
+<label>Sort by<select id="vsort"><option value="priority">Priority</option><option value="risk">Risk score</option><option value="epss">Exploit likelihood (EPSS)</option><option value="cvss">CVSS</option><option value="repos">Repositories affected</option></select></label>
+</div>
+<div class="vbar"><div class="sev-toggles" id="vsev"></div><label class="check"><input id="vkev" type="checkbox"> Known exploited only</label><div class="actions"><button type="button" class="btn" id="vreset">Reset</button><button type="button" class="btn" id="vcsv">Export CSV</button></div></div>
+</div>
+<p id="vcount" class="result-count"></p>
+<div class="card"><div class="table-wrap"><table><thead><tr><th>Severity</th><th style="width:44%">Advisory</th><th>Package</th><th>Fixed in</th><th class="num" title="Probability of exploitation in the next 30 days">EPSS</th><th class="num">Repos</th></tr></thead><tbody id="vresults"></tbody></table></div></div>
+</div>
+<div class="print-only card"><h3>Known exploited, critical and high</h3>${
+		printable ? `<div class="table-wrap"><table><thead><tr><th style="width:8%">Severity</th><th style="width:19%">Advisory</th><th style="width:22%">Package</th><th style="width:9%">Fixed in</th><th style="width:42%">Repositories</th></tr></thead><tbody>${printable}</tbody></table></div>` : '<p>None found.</p>'
+	}</div>
+</section>`;
+}
+
+function severityPills(repo) {
+	const vulnerabilities = repo.vulnerabilities;
+	if (!vulnerabilities?.scanned) return `<span class="muted" title="${escapeHtml(vulnerabilities?.error ?? '')}">Not scanned</span>`;
+	if (!vulnerabilities.counts.total) return '<span class="status ok">None found</span>';
+	const pills = MAIN_SEVERITIES.filter((severity) => vulnerabilities.counts[severity])
+		.map((severity) => `<span class="sev s-${severity.toLowerCase()}" title="${vulnerabilities.counts[severity]} ${severity}">${vulnerabilities.counts[severity]}</span>`)
+		.join('');
+	return `<a class="sev-pills" href="${escapeHtml(repoHref(repo))}" title="Show vulnerabilities">${pills}${vulnerabilities.counts.kev ? ' <span class="kev">KEV</span>' : ''}</a>`;
 }
 
 function runtimeSections(inventory, short) {
@@ -100,7 +196,7 @@ function runtimeSections(inventory, short) {
 		.join('');
 }
 
-function repoTable(inventory, short) {
+function repoTable(inventory, short, hasVulns) {
 	const maxPackages = Math.max(1, ...inventory.repos.map((repo) => repo.packageCount));
 	const rows = inventory.repos
 		.map((repo) => {
@@ -115,144 +211,25 @@ function repoTable(inventory, short) {
 			const status = repo.error
 				? `<span class="status bad" title="${escapeHtml(repo.error)}">Failed</span><div class="error">${escapeHtml(repo.error)}</div>`
 				: '<span class="status ok">Scanned</span>';
-			return `<tr><td>${repo.url ? `<a class="repo" href="${escapeHtml(repo.url)}">${escapeHtml(short(repo.name))}</a>` : escapeHtml(short(repo.name))}${repo.commit ? `<div class="muted mono">${escapeHtml(repo.defaultBranch ?? '')} @ ${escapeHtml(repo.commit.slice(0, 7))}</div>` : ''}</td><td>${languages}</td><td class="runtimes">${runtimes || '<span class="muted">—</span>'}</td><td class="num"><div class="count">${repo.packageCount}<span class="bar"><span style="width:${Math.round((repo.packageCount / maxPackages) * 100)}%"></span></span></div></td><td class="nowrap">${repo.pushedAt ? escapeHtml(repo.pushedAt.slice(0, 10)) : '—'}</td><td>${status}</td></tr>`;
+			return `<tr><td>${repo.url ? `<a class="repo" href="${escapeHtml(repo.url)}">${escapeHtml(short(repo.name))}</a>` : escapeHtml(short(repo.name))}${repo.commit ? `<div class="muted mono">${escapeHtml(repo.defaultBranch ?? '')} @ ${escapeHtml(repo.commit.slice(0, 7))}</div>` : ''}</td><td>${languages}</td><td class="runtimes">${runtimes || '<span class="muted">—</span>'}</td><td class="num"><div class="count">${repo.packageCount}<span class="bar"><span style="width:${Math.round((repo.packageCount / maxPackages) * 100)}%"></span></span></div></td>${hasVulns ? `<td>${severityPills(repo)}</td>` : ''}<td class="nowrap">${repo.pushedAt ? escapeHtml(repo.pushedAt.slice(0, 10)) : '—'}</td><td>${status}</td></tr>`;
 		})
 		.join('');
-	return `<div class="card"><div class="table-wrap"><table><thead><tr><th>Repository</th><th>Languages</th><th>Runtimes</th><th class="num">Packages</th><th>Last push</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+	return `<div class="card"><div class="table-wrap"><table><thead><tr><th>Repository</th><th>Languages</th><th>Runtimes</th><th class="num">Packages</th>${hasVulns ? '<th>Vulnerabilities</th>' : ''}<th>Last push</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
 }
 
-const STYLES = `
-:root { color-scheme: light dark;
-  --bg: #f4f6f9; --card: #fff; --text: #17202b; --muted: #5d6877; --border: #e2e6ec; --row: #f8f9fb;
-  --accent: #2357d6; --accent-soft: #e9efff; --ok: #19794a; --ok-soft: #e3f4ea; --bad: #c22a1f; --bad-soft: #fdeceb;
-  --warn: #a35a00; --warn-soft: #fff2dc; --code: #eef1f5; --hero-a: #0d1b3e; --hero-b: #23408e; }
-@media (prefers-color-scheme: dark) { :root {
-  --bg: #0d1117; --card: #161b22; --text: #e6edf3; --muted: #8b949e; --border: #2a313b; --row: #1b2129;
-  --accent: #6ea8ff; --accent-soft: #1c2a44; --ok: #4ec27f; --ok-soft: #12301f; --bad: #ff7b72; --bad-soft: #3a1714;
-  --warn: #f0b35a; --warn-soft: #3a2a10; --code: #222a35; } }
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 Inter, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
-a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
-code, .mono, .ver, .ver-pill { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.82em; }
-code { background: var(--code); padding: 0.1em 0.4em; border-radius: 4px; white-space: nowrap; }
-.wrap { max-width: 1280px; margin: 0 auto; padding: 0 1.5rem; }
-header.hero { background: linear-gradient(135deg, var(--hero-a), var(--hero-b)); color: #fff; padding: 2.25rem 0 4.5rem; }
-header.hero h1 { margin: 0; font-size: 2rem; letter-spacing: -0.02em; }
-header.hero p { margin: 0.35rem 0 0; opacity: 0.8; } header.hero a { color: #fff; text-decoration: underline; }
-.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 1rem; margin-top: -3rem; }
-.stat { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 1rem 1.25rem; box-shadow: 0 4px 14px rgb(15 23 42 / 0.07); }
-.stat strong { display: block; font-size: 1.9rem; line-height: 1.1; letter-spacing: -0.02em; }
-.stat span { color: var(--muted); font-size: 0.85rem; }
-.stat.bad strong { color: var(--bad); } .stat.ok strong { color: var(--ok); }
-nav.tabs { position: sticky; top: 0; z-index: 5; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border); margin-top: 1.5rem; }
-nav.tabs .wrap { display: flex; gap: 0.25rem; overflow-x: auto; }
-nav.tabs a { color: var(--muted); font-weight: 600; padding: 0.8rem 0.9rem; border-bottom: 2px solid transparent; white-space: nowrap; }
-nav.tabs a:hover, nav.tabs a.active { color: var(--text); border-bottom-color: var(--accent); text-decoration: none; }
-section { padding-top: 1.75rem; scroll-margin-top: 3rem; }
-h2 { font-size: 1.35rem; margin: 0 0 1rem; letter-spacing: -0.01em; }
-h3 { font-size: 1rem; margin: 0 0 0.75rem; }
-.card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 1.1rem 1.25rem; margin-bottom: 1rem; }
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: 1rem; margin-bottom: 1rem; }
-.glance { margin: 0; } .glance-head { display: flex; justify-content: space-between; align-items: baseline; }
-.glance ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
-.glance li { display: grid; grid-template-columns: minmax(5rem, auto) 1fr 2rem; gap: 0.6rem; align-items: center; }
-.glance .n { text-align: right; font-weight: 600; cursor: help; }
-.bar { display: block; height: 6px; background: var(--code); border-radius: 99px; overflow: hidden; }
-.bar > span { display: block; height: 100%; background: var(--accent); border-radius: 99px; }
-.pill { font-size: 0.75rem; font-weight: 600; padding: 0.1rem 0.55rem; border-radius: 99px; background: var(--accent-soft); color: var(--accent); }
-.pill.warn { background: var(--warn-soft); color: var(--warn); }
-.ver-pill { display: inline-block; padding: 0.05rem 0.5rem; border-radius: 6px; background: var(--accent-soft); color: var(--accent); font-weight: 600; white-space: nowrap; margin: 0.1rem 0; }
-.badge { display: inline-block; font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; padding: 0.1rem 0.45rem; border-radius: 4px; background: var(--code); color: var(--muted); white-space: nowrap; }
-.badge[data-type="npm"] { background: #fde8e8; color: #b42318; } .badge[data-type="github-action"], .badge[data-type="github-action-workflow"] { background: #e8eaf0; color: #24292f; }
-.badge[data-type="python"] { background: #e6f0ff; color: #1f4fa3; } .badge[data-type="java-archive"] { background: #fff1e0; color: #a3530a; }
-.badge[data-type="go-module"] { background: #e2f7fb; color: #0a7287; } .badge[data-type="terraform"] { background: #efe9ff; color: #5b3fbf; }
-@media (prefers-color-scheme: dark) { .badge[data-type] { filter: brightness(0.85) saturate(1.2); } }
-.chips { display: flex; flex-wrap: wrap; gap: 0.3rem; }
-.chip { display: inline-block; font-size: 0.8rem; padding: 0.1rem 0.55rem; border-radius: 99px; border: 1px solid var(--border); background: var(--row); color: var(--text); white-space: nowrap; }
-a.chip:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
-.lang { display: inline-block; font-size: 0.78rem; margin: 0 0.3rem 0.2rem 0; color: var(--muted); } .lang::before { content: "●"; margin-right: 0.25rem; color: var(--accent); }
-.paths { color: var(--muted); font-size: 0.75rem; margin-top: 0.3rem; overflow-wrap: anywhere; }
-.table-wrap { overflow-x: auto; margin: 0 -1.25rem -1.1rem; }
-table { border-collapse: collapse; width: 100%; font-size: 0.875rem; }
-th, td { padding: 0.6rem 1.25rem; text-align: left; vertical-align: top; border-top: 1px solid var(--border); }
-th { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); background: var(--row); border-top: 0; }
-tbody tr:hover { background: var(--row); }
-tr { break-inside: avoid; }
-.num { text-align: right; } .nowrap { white-space: nowrap; } .vers code { margin: 0 0.15rem 0.2rem 0; display: inline-block; }
-.count { display: grid; gap: 0.25rem; justify-items: end; } .count .bar { width: 4.5rem; }
-.repo { font-weight: 600; white-space: nowrap; }
-.muted { color: var(--muted); font-size: 0.8rem; }
-.status { font-size: 0.75rem; font-weight: 700; padding: 0.15rem 0.55rem; border-radius: 99px; white-space: nowrap; }
-.status.ok { background: var(--ok-soft); color: var(--ok); } .status.bad { background: var(--bad-soft); color: var(--bad); }
-.error { color: var(--bad); font-size: 0.75rem; margin-top: 0.25rem; }
-.filters { display: grid; grid-template-columns: 2fr 2fr 1fr 1.5fr; gap: 0.75rem; }
-@media (max-width: 800px) { .filters { grid-template-columns: 1fr 1fr; } }
-.filters label { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.8rem; font-weight: 600; color: var(--muted); }
-.filters input, .filters select { font: inherit; font-size: 0.95rem; color: var(--text); background: var(--bg); padding: 0.55rem 0.7rem; border: 1px solid var(--border); border-radius: 8px; }
-.filters input:focus, .filters select:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
-.examples { margin: 0.75rem 0 0; display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
-.examples button { font: inherit; font-size: 0.78rem; cursor: pointer; border: 1px dashed var(--border); background: transparent; color: var(--accent); border-radius: 99px; padding: 0.15rem 0.6rem; }
-.examples button:hover { border-style: solid; border-color: var(--accent); }
-.result-count { margin: 0.9rem 0 0.5rem; font-weight: 600; }
-.empty { text-align: center; padding: 2rem; color: var(--muted); }
-footer { color: var(--muted); font-size: 0.8rem; padding: 2rem 0 3rem; }
-@media print {
-  :root { --bg: #fff; --card: #fff; --text: #111; --muted: #555; --border: #ccc; --row: #f5f5f5; --code: #f0f0f0; --accent: #1d3f9a; --accent-soft: #eef2fb; }
-  .no-print, nav.tabs { display: none !important; }
-  body { font-size: 12px; } a { color: inherit; }
-  header.hero { padding: 1rem 0 3.5rem; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  .card, .stat { box-shadow: none; } .glance, .stat { break-inside: avoid; } h2, h3, thead { break-after: avoid; }
-  .grid { grid-template-columns: repeat(4, 1fr); } .table-wrap { overflow: visible; }
-  section { padding-top: 1rem; } * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  @page { size: A4 landscape; margin: 10mm; }
-}
-`;
-
-const SCRIPT = `
-const data = JSON.parse(document.getElementById('inventory-data').textContent);
-const $ = (id) => document.getElementById(id);
-const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const owners = new Set(data.repos.map((r) => r.name.split('/')[0]));
-const short = (name) => owners.size === 1 ? name.split('/').slice(1).join('/') : name;
-const types = [...new Set(data.packages.map((p) => p.type))].sort();
-$('type').innerHTML += types.map((t) => '<option>' + esc(t) + '</option>').join('');
-function render() {
-  const needle = $('q').value.trim().toLowerCase();
-  const type = $('type').value;
-  const repoNeedle = $('repo').value.trim().toLowerCase();
-  const matches = compileRange($('v').value);
-  const rows = [];
-  for (const pkg of data.packages) {
-    if (type && pkg.type !== type) continue;
-    if (needle && !pkg.name.toLowerCase().includes(needle)) continue;
-    for (const [version, occurrences] of Object.entries(pkg.versions)) {
-      const filtered = occurrences.filter(([r]) => !repoNeedle || data.repos[r].name.toLowerCase().includes(repoNeedle));
-      if (filtered.length && matches(version)) rows.push({ pkg, version, occurrences: filtered });
-    }
-  }
-  const shown = rows.slice(0, 300);
-  const repoCount = new Set(rows.flatMap((row) => row.occurrences.map(([r]) => r))).size;
-  $('count').textContent = (rows.length > shown.length ? 'Showing ' + shown.length + ' of ' : '') + rows.length + ' match' + (rows.length === 1 ? '' : 'es') + ' across ' + repoCount + ' repositor' + (repoCount === 1 ? 'y' : 'ies');
-  $('results').innerHTML = shown.length ? shown.map(({ pkg, version, occurrences }) => '<tr><td><code>' + esc(pkg.name) + '</code></td><td><span class="badge" data-type="' + esc(pkg.type) + '">' + esc(pkg.type) + '</span></td><td><span class="ver-pill">' + esc(version) + '</span></td><td><div class="chips">' +
-    occurrences.map(([r, ...p]) => { const repo = data.repos[r]; const title = esc([repo.name, ...p.map((i) => data.paths[i])].join('\\n')); return '<a class="chip" href="' + esc(repo.url || '#') + '" title="' + title + '">' + esc(short(repo.name)) + '</a>'; }).join('') + '</div></td></tr>').join('')
-    : '<tr><td colspan="4" class="empty">No packages match – which, during an incident, is good news.</td></tr>';
-}
-const set = (q, v) => { $('q').value = q; $('v').value = v || ''; $('type').value = ''; $('repo').value = ''; render(); };
-['q', 'v', 'type', 'repo'].forEach((id) => $(id).addEventListener('input', render));
-document.querySelectorAll('.examples button').forEach((b) => b.addEventListener('click', () => set(b.dataset.q, b.dataset.v)));
-document.querySelectorAll('a.pkg').forEach((a) => a.addEventListener('click', () => set(a.dataset.search, '')));
-render();
-const links = [...document.querySelectorAll('nav.tabs a')];
-const observer = new IntersectionObserver((entries) => entries.forEach((e) => { if (e.isIntersecting) links.forEach((l) => l.classList.toggle('active', l.hash === '#' + e.target.id)); }), { rootMargin: '-45% 0px -50% 0px' });
-document.querySelectorAll('section[id]').forEach((s) => observer.observe(s));
-`;
-
-/** Renders a self-contained HTML report: overview, interactive package search and printable runtime/repository tables. */
+/** Renders a self-contained HTML report: overview, vulnerability explorer with drill-down, package search and printable runtime/repository tables. */
 export function renderHtmlReport(inventory, { title = 'Dependency inventory' } = {}) {
 	const short = shortNamer(inventory.repos);
 	const failed = inventory.repos.filter((repo) => repo.error).length;
 	const versions = inventory.packages.reduce((total, pkg) => total + Object.keys(pkg.versions).length, 0);
 	const runtimeCount = new Set(inventory.repos.flatMap((repo) => repo.runtimes.map((runtime) => `${runtime.type}:${runtime.name}:${runtime.version}`))).size;
+	const hasVulns = inventory.repos.some((repo) => repo.vulnerabilities?.scanned);
+	const advisories = hasVulns ? indexAdvisories(inventory) : [];
+	const severityTotals = Object.fromEntries(SEVERITIES.map((severity) => [severity, advisories.filter(({ advisory }) => advisory.severity === severity).length]));
+	const kevCount = advisories.filter(({ advisory }) => advisory.kev).length;
+	const severityBar = SEVERITIES.filter((severity) => severityTotals[severity])
+		.map((severity) => `<span class="s-${severity.toLowerCase()}" style="width:${((severityTotals[severity] / advisories.length) * 100).toFixed(2)}%"></span>`)
+		.join('');
 	const embedded = JSON.stringify(inventory).replace(/</g, '\\u003c');
 	const generated = new Date(inventory.generatedAt).toLocaleString('en-GB', { dateStyle: 'long', timeStyle: 'short', timeZone: 'UTC' });
 	return `<!doctype html>
@@ -266,25 +243,33 @@ export function renderHtmlReport(inventory, { title = 'Dependency inventory' } =
 <body>
 <header class="hero"><div class="wrap">
 <h1>${escapeHtml(title)}</h1>
-<p>Generated ${escapeHtml(generated)} UTC${inventory.source?.runUrl ? ` · <a href="${escapeHtml(inventory.source.runUrl)}">workflow run</a>` : ''}</p>
+<p>Generated ${escapeHtml(generated)} UTC${inventory.vulnerabilityDb ? ` · vulnerability data as of ${escapeHtml(inventory.vulnerabilityDb.slice(0, 10))}` : ''}${inventory.source?.runUrl ? ` · <a href="${escapeHtml(inventory.source.runUrl)}">workflow run</a>` : ''}</p>
 </div></header>
 
 <div class="wrap">
-<div class="stats">
+<div class="stats${hasVulns ? ' stats-4' : ''}">
 <div class="stat"><strong>${inventory.repos.length}</strong><span>repositories</span></div>
-<div class="stat"><strong>${inventory.packages.length.toLocaleString('en-GB')}</strong><span>packages</span></div>
-<div class="stat"><strong>${versions.toLocaleString('en-GB')}</strong><span>package versions</span></div>
+<div class="stat"><strong>${inventory.packages.length.toLocaleString('en-GB')}</strong><span>packages · ${versions.toLocaleString('en-GB')} versions</span></div>
 <div class="stat"><strong>${runtimeCount}</strong><span>runtimes &amp; technologies</span></div>
 <div class="stat ${failed ? 'bad' : 'ok'}"><strong>${failed}</strong><span>failed scans</span></div>
-</div>
+${
+	hasVulns
+		? `<a class="stat" href="#vulnerabilities" data-vfilter="all"><strong>${advisories.length}</strong><span>vulnerabilities</span><div class="sevbar">${severityBar}</div></a>
+<a class="stat ${severityTotals.Critical ? 'bad' : 'ok'}" href="#vulnerabilities" data-vfilter="sev:Critical"><strong>${severityTotals.Critical}</strong><span>critical</span></a>
+<a class="stat ${severityTotals.High ? 'warn' : 'ok'}" href="#vulnerabilities" data-vfilter="sev:High"><strong>${severityTotals.High}</strong><span>high</span></a>
+<a class="stat ${kevCount ? 'bad' : 'ok'}" href="#vulnerabilities" data-vfilter="kev"><strong>${kevCount}</strong><span>known exploited</span></a>
+`
+		: ''
+}</div>
 </div>
 
 <nav class="tabs"><div class="wrap">
-<a href="#overview">At a glance</a><a href="#packages">Package search</a><a href="#runtimes">Runtimes &amp; technologies</a><a href="#repositories">Repositories</a>
+<a href="#overview">At a glance</a>${hasVulns ? '<a href="#vulnerabilities">Vulnerabilities</a>' : ''}<a href="#packages">Package search</a><a href="#runtimes">Runtimes &amp; technologies</a><a href="#repositories">Repositories</a>
 </div></nav>
 
 <main class="wrap">
-${overview(inventory, short)}
+${overview(inventory, short, hasVulns ? vulnerabilityOverview(inventory, advisories, short) : '')}
+${hasVulns ? vulnerabilitySection(inventory, advisories, short) : ''}
 
 <section id="packages" class="no-print">
 <h2>Package search</h2>
@@ -295,6 +280,7 @@ ${overview(inventory, short)}
 <label>Type<select id="type"><option value="">All types</option></select></label>
 <label>Repository<input id="repo" type="search" placeholder="e.g. defects" autocomplete="off"></label>
 </div>
+${hasVulns ? '<label class="check" style="margin-top:0.75rem"><input id="vulnerable" type="checkbox"> Only versions with known vulnerabilities</label>' : ''}
 <div class="examples"><span class="muted">Try:</span>
 <button data-q="axios" data-v="<1.8.2">axios &lt;1.8.2</button>
 <button data-q="lodash" data-v="<4.17.21">lodash &lt;4.17.21</button>
@@ -303,7 +289,7 @@ ${overview(inventory, short)}
 </div>
 </div>
 <p id="count" class="result-count"></p>
-<div class="card"><div class="table-wrap"><table><thead><tr><th>Package</th><th>Type</th><th>Version</th><th>Repositories</th></tr></thead><tbody id="results"></tbody></table></div></div>
+<div class="card"><div class="table-wrap"><table><thead><tr><th>Package</th><th>Type</th><th>Version</th>${hasVulns ? '<th>Vulns</th>' : ''}<th>Repositories</th></tr></thead><tbody id="results"></tbody></table></div></div>
 </section>
 
 <section id="runtimes">
@@ -313,11 +299,16 @@ ${runtimeSections(inventory, short)}
 
 <section id="repositories">
 <h2>Repositories</h2>
-${repoTable(inventory, short)}
+${repoTable(inventory, short, hasVulns)}
 </section>
 
-<footer>Package versions come from lockfiles where present (otherwise the declared range). Hover a repository for the files a version was found in.</footer>
+<footer>Package versions come from lockfiles where present (otherwise the declared range). Hover a repository for the files a version was found in.${hasVulns ? ' Vulnerability matches are based on package versions, not on whether the vulnerable code is reachable – use the “Found in” location and the advisory details to judge real exposure.' : ''}</footer>
 </main>
+${
+	hasVulns
+		? `<dialog id="drawer" class="drawer" aria-label="Details"><div class="drawer-head"><button type="button" class="btn" id="drawer-back" hidden>← Back</button><span></span><div><button type="button" class="btn" id="drawer-copy">Copy link</button><button type="button" class="btn" id="drawer-close" aria-label="Close">✕</button></div></div><div id="drawer-body" class="drawer-body"></div></dialog>`
+		: ''
+}
 
 <script type="application/json" id="inventory-data">${embedded}</script>
 <script>${versionRangeSource}
