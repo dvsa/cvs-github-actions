@@ -217,7 +217,12 @@ export function renderSummary(inventory, { maxRows = 40 } = {}) {
 		);
 		const dependabotOff = inventory.repos.filter((repo) => repo.dependabot && !repo.dependabot.scanned);
 		if (dependabotOff.length > 0) {
-			lines.push(`> ℹ️ Direct/transitive is unknown for ${dependabotOff.length} ${dependabotOff.length === 1 ? 'repository' : 'repositories'} without Dependabot alerts: ${escapeCell(dependabotOff.map((repo) => repo.name).join(', '))}`, '');
+			const groups = new Map();
+			dependabotOff.forEach((repo) => {
+				const reason = (repo.dependabot.error ?? 'Dependabot alerts are not available').replace(/ for this repository$/, '');
+				groups.set(reason, [...(groups.get(reason) ?? []), repo.name]);
+			});
+			lines.push(`> ℹ️ Direct/transitive is unknown for ${dependabotOff.length} ${dependabotOff.length === 1 ? 'repository' : 'repositories'} – ${escapeCell([...groups].map(([reason, names]) => `${reason}: ${names.join(', ')}`).join('; '))}`, '');
 		}
 		if (kev.length > 0) {
 			lines.push('#### 🚨 Known exploited (CISA KEV)', '', '| Advisory | Package | Fix | Repositories |', '| --- | --- | --- | --- |');

@@ -135,14 +135,30 @@ function vulnerabilityOverview(inventory, advisories, short) {
 </div>`;
 }
 
+/** Explains where direct/transitive labels are missing, grouped by reason (alerts disabled, token lacks access, ...). */
+function dependabotNotice(inventory, short, dependabotAny) {
+	const missing = inventory.repos.filter((repo) => repo.dependabot && !repo.dependabot.scanned);
+	if (!inventory.repos.some((repo) => repo.dependabot)) return '';
+	if (!dependabotAny) {
+		const reasons = [...new Set(missing.map((repo) => repo.dependabot.error).filter(Boolean))];
+		return ` Direct/transitive labels are unavailable – no Dependabot alerts could be read${reasons.length === 1 ? ` (${escapeHtml(reasons[0].replace(/ for this repository$/, ''))})` : ''}.`;
+	}
+	if (!missing.length) return ' Direct/transitive comes from Dependabot alerts.';
+	const groups = new Map();
+	missing.forEach((repo) => {
+		const reason = (repo.dependabot.error ?? 'Dependabot alerts are not available').replace(/ for this repository$/, '');
+		groups.set(reason, [...(groups.get(reason) ?? []), short(repo.name)]);
+	});
+	return ` Direct/transitive comes from Dependabot alerts and is <strong>unknown</strong> where they couldn't be read – ${[...groups]
+		.map(([reason, names]) => `${escapeHtml(reason)}: ${escapeHtml(names.join(', '))}`)
+		.join('; ')}.`;
+}
+
 function vulnerabilitySection(inventory, advisories, short) {
 	const db = inventory.vulnerabilityDb ? new Date(inventory.vulnerabilityDb).toLocaleDateString('en-GB', { dateStyle: 'long', timeZone: 'UTC' }) : null;
 	const notScanned = inventory.repos.filter((repo) => !repo.vulnerabilities?.scanned);
-	const dependabotRead = inventory.repos.some((repo) => repo.dependabot);
-	const dependabotOff = inventory.repos.filter((repo) => repo.dependabot && !repo.dependabot.scanned);
-	const dependabotNote = dependabotRead
-		? ` Direct/transitive comes from Dependabot alerts${dependabotOff.length ? ` – <strong>unknown for ${dependabotOff.length} ${dependabotOff.length === 1 ? 'repository' : 'repositories'} without Dependabot alerts:</strong> ${dependabotOff.map((repo) => `<span title="${escapeHtml(repo.dependabot.error ?? '')}">${escapeHtml(short(repo.name))}</span>`).join(', ')}` : ''}.`
-		: '';
+	const dependabotAny = inventory.repos.some((repo) => repo.dependabot?.scanned);
+	const dependabotNote = dependabotNotice(inventory, short, dependabotAny);
 	const printable = advisories
 		.filter(({ advisory }) => advisory.kev || ['Critical', 'High'].includes(advisory.severity))
 		.map(
@@ -160,9 +176,13 @@ function vulnerabilitySection(inventory, advisories, short) {
 <label>Search<input id="vq" type="search" placeholder="CVE, GHSA, package, package@version or keyword" autocomplete="off"></label>
 <label>Repository<select id="vrepo"><option value="">All repositories</option></select></label>
 <label>Found in<select id="vloc"><option value="">Anywhere</option></select></label>
-<label>Dependency<select id="vdep"><option value="">Any</option><option value="direct">Direct</option><option value="transitive">Transitive</option><option value="unknown">Unknown</option></select></label>
+${
+	dependabotAny
+		? `<label>Dependency<select id="vdep"><option value="">Any</option><option value="direct">Direct</option><option value="transitive">Transitive</option><option value="unknown">Unknown</option></select></label>
 <label>Scope<select id="vscope"><option value="">Any</option><option value="runtime">Runtime</option><option value="development">Development</option></select></label>
-<label>Fix<select id="vfix"><option value="">Any</option><option value="fixable">Fix available</option><option value="unfixable">No fix yet</option></select></label>
+`
+		: ''
+}<label>Fix<select id="vfix"><option value="">Any</option><option value="fixable">Fix available</option><option value="unfixable">No fix yet</option></select></label>
 <label>Sort by<select id="vsort"><option value="priority">Priority</option><option value="risk">Risk score</option><option value="epss">Exploit likelihood (EPSS)</option><option value="cvss">CVSS</option><option value="repos">Repositories affected</option></select></label>
 </div>
 <div class="vbar"><div class="sev-toggles" id="vsev"></div><label class="check"><input id="vkev" type="checkbox"> Known exploited only</label><div class="actions"><button type="button" class="btn" id="vreset">Reset</button><button type="button" class="btn" id="vcsv">Export CSV</button></div></div>

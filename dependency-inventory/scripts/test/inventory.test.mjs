@@ -102,9 +102,27 @@ describe('vulnerabilities', () => {
 		assert.ok(html.includes('href="#vuln=GHSA-bbbb"'));
 		assert.ok(html.includes('href="#repo=dvsa%2Fa"'));
 		assert.ok(!renderHtmlReport(buildInventory([{ repository: 'dvsa/c', packages: [lodash] }])).includes('id="vulnerabilities"'));
-		const withDependabot = buildInventory([{ ...scan('dvsa/a', [grypeMatch()]), dependabotError: 'Dependabot alerts are disabled for this repository' }]);
-		assert.ok(renderHtmlReport(withDependabot).includes('unknown for 1 repository without Dependabot alerts:</strong> <span title="Dependabot alerts are disabled for this repository">a</span>'));
-		assert.match(renderSummary(withDependabot), /Direct\/transitive is unknown for 1 repository without Dependabot alerts: dvsa\/a/);
+	});
+
+	it('degrades gracefully when Dependabot alerts are missing for some or all repositories', () => {
+		const disabled = 'Dependabot alerts are disabled for this repository';
+		const noAccess = 'The token lacks the "Dependabot alerts: read" permission';
+		const partial = buildInventory([
+			{ ...scan('dvsa/a', [grypeMatch()]), dependabot: [] },
+			{ ...scan('dvsa/b', [grypeMatch()]), dependabotError: disabled },
+			{ ...scan('dvsa/c', [grypeMatch()]), dependabotError: noAccess },
+		]);
+		const html = renderHtmlReport(partial);
+		assert.ok(html.includes('id="vdep"'));
+		assert.ok(html.includes('Dependabot alerts are disabled: b; The token lacks the &quot;Dependabot alerts: read&quot; permission: c.'));
+		assert.match(renderSummary(partial), /unknown for 2 repositories – Dependabot alerts are disabled: dvsa\/b; The token lacks .* permission: dvsa\/c/);
+
+		const none = renderHtmlReport(buildInventory([{ ...scan('dvsa/c', [grypeMatch()]), dependabotError: noAccess }]));
+		assert.ok(!none.includes('id="vdep"'));
+		assert.ok(none.includes('Direct/transitive labels are unavailable'));
+		const notRequested = renderHtmlReport(buildInventory([scan('dvsa/a', [grypeMatch()])]));
+		assert.ok(!notRequested.includes('id="vdep"'));
+		assert.doesNotMatch(notRequested.match(/<p class="muted db-note">.*?<\/p>/)[0], /Dependabot/);
 	});
 });
 

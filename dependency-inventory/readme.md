@@ -18,7 +18,7 @@ Each repository is shallow-cloned (default branch) and scanned with:
 - **[syft](https://github.com/anchore/syft)** (free, open source, Apache-2.0) – resolved package versions from lockfiles and manifests: npm/yarn/pnpm, pip/poetry/pipenv, Maven/Gradle, Go modules, NuGet, Composer, Gems, Cargo, GitHub Actions and more.
 - **Runtime/technology detection** – `.nvmrc`/`.node-version`/`.python-version`/`.tool-versions`, `package.json` engines, Dockerfile/compose base images, Lambda runtimes (Serverless, SAM, Terraform, CDK), Terraform `required_version` and providers, `*-version` inputs in workflows, `go.mod`, Java/.NET/Python/PHP/Ruby versions.
 - **[grype](https://github.com/anchore/grype)** (free, open source, Apache-2.0, no account) – matches the syft packages against known vulnerabilities from GitHub Security Advisories, NVD and OS feeds, enriched with [EPSS](https://www.first.org/epss/) exploit likelihood and the [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) known-exploited list. Turn off with `vulnerabilities: false` / `--no-vulns`.
-- **Dependabot alerts** – each open alert says whether the vulnerable package is a **direct** or **transitive** dependency and whether it's **runtime** or **development** only, for every ecosystem Dependabot supports (npm, Maven, Gradle, Composer, pip, Go, NuGet, …). They're matched to grype's findings by manifest path and package name. Repositories with Dependabot alerts disabled show "Unknown" – enable alerts (org settings → Code security) to fill them in. Turn off with `dependabot: false` / `--no-dependabot`.
+- **Dependabot alerts** – each open alert says whether the vulnerable package is a **direct** or **transitive** dependency and whether it's **runtime** or **development** only, for every ecosystem Dependabot supports (npm, Maven, Gradle, Composer, pip, Go, NuGet, …). They're matched to grype's findings by manifest path and package name. Dependabot is optional: repositories with alerts disabled, or that the token can't read, show "Unknown" (the report and job summary list them with the reason), and if no repository's alerts can be read the labels and filters are hidden. Enable alerts (org settings → Code security) to fill the gaps. Turn off with `dependabot: false` / `--no-dependabot`.
 - **GitHub metadata** – languages, default branch, commit scanned, last push, visibility.
 
 Lockfile versions are what's actually installed; where only a manifest exists the version is the declared range.
@@ -27,7 +27,7 @@ Lockfile versions are what's actually installed; where only a manifest exists th
 
 The default `GITHUB_TOKEN` can only read the calling repository, so give the workflow access to the others using **one** of:
 
-1. **GitHub App (recommended)** – create an app on the organisation with repository permissions **Contents: Read**, **Metadata: Read** and **Dependabot alerts: Read** (or set `dependabot: false`, otherwise the token request fails), install it on the repositories to scan, then pass `app-client-id` and the `INVENTORY_APP_PRIVATE_KEY` secret.
+1. **GitHub App (recommended)** – create an app on the organisation with repository permissions **Contents: Read**, **Metadata: Read** and **Dependabot alerts: Read** (optional – if the app doesn't have it the scan falls back to a token without it), install it on the repositories to scan, then pass `app-client-id` and the `INVENTORY_APP_PRIVATE_KEY` secret.
 2. **Token** – a fine-grained PAT with the same read permissions, passed as the `INVENTORY_TOKEN` secret.
 
 > [!WARNING]

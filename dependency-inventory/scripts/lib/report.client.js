@@ -35,6 +35,9 @@ function fileLink(repo, path) {
 
 // ---- Direct / transitive (from Dependabot alerts) --------------------------------------------------------------
 const dependabotOn = (r) => Boolean(data.repos[r].dependabot && data.repos[r].dependabot.scanned);
+// Without Dependabot data anywhere, direct/transitive badges, hints and filters are left out rather than all saying "Unknown".
+const dependabotAny = data.repos.some((repo, r) => dependabotOn(r));
+const val = (id) => ($(id) ? $(id).value : '');
 const relCache = new Map();
 function relationOf(pkg, version, r, pathIndex) {
   const key = pkg.type + '\u0000' + pkg.name + '\u0000' + version;
@@ -43,6 +46,7 @@ function relationOf(pkg, version, r, pathIndex) {
 }
 const relKind = (relation) => (relation && (relation.rel === 'direct' || relation.rel === 'transitive') ? relation.rel : 'unknown');
 function relBadge(relation, r) {
+  if (!dependabotAny) return '';
   const repo = data.repos[r];
   if (!relation || relKind(relation) === 'unknown') {
     const why = !repo.dependabot ? 'Dependabot alerts were not read' : !repo.dependabot.scanned ? repo.dependabot.error || 'Dependabot alerts are not available' : 'Dependabot has no open alert for this package here';
@@ -128,7 +132,7 @@ function setupVulns() {
     activeSev.has(sev) ? activeSev.delete(sev) : activeSev.add(sev);
     renderVulns();
   });
-  ['vq', 'vfix', 'vkev', 'vrepo', 'vloc', 'vdep', 'vscope', 'vsort'].forEach((id) => $(id).addEventListener('input', renderVulns));
+  ['vq', 'vfix', 'vkev', 'vrepo', 'vloc', 'vdep', 'vscope', 'vsort'].forEach((id) => $(id) && $(id).addEventListener('input', renderVulns));
   $('vreset').addEventListener('click', () => setVulnFilters({}));
   $('vcsv').addEventListener('click', exportCsv);
   renderVulns();
@@ -136,8 +140,8 @@ function setupVulns() {
 
 function setVulnFilters({ q = '', severities = SEVERITIES, kev = false, repo = '', fix = '', loc = '', dep = '', scope = '' }) {
   $('vq').value = q;
-  $('vdep').value = dep;
-  $('vscope').value = scope;
+  if ($('vdep')) $('vdep').value = dep;
+  if ($('vscope')) $('vscope').value = scope;
   $('vkev').checked = kev;
   $('vrepo').value = repo;
   $('vfix').value = fix;
@@ -151,8 +155,8 @@ function setVulnFilters({ q = '', severities = SEVERITIES, kev = false, repo = '
 function hitFilter() {
   const repo = $('vrepo').value === '' ? null : Number($('vrepo').value);
   const loc = $('vloc').value;
-  const dep = $('vdep').value;
-  const scope = $('vscope').value;
+  const dep = val('vdep');
+  const scope = val('vscope');
   if (repo === null && !loc && !dep && !scope) return null;
   return ([r, l, kind, s]) => (repo === null || r === repo) && (!loc || l === loc) && (!dep || kind === dep) && (!scope || s === scope);
 }
@@ -261,14 +265,14 @@ function vulnView(e) {
     types.has('java-archive') ? '<code>dependencyManagement</code> (Maven) or a constraint (Gradle)' : '',
     types.has('php-composer') ? 'requiring the fixed version directly in composer.json' : '',
   ].filter(Boolean);
-  const blind = [...new Set(e.hits.filter((h) => h[2] === 'unknown' && !dependabotOn(h[0])).map((h) => short(data.repos[h[0]].name)))];
+  const blind = dependabotAny ? [...new Set(e.hits.filter((h) => h[2] === 'unknown' && !dependabotOn(h[0])).map((h) => short(data.repos[h[0]].name)))] : [];
   const hints = [
     kinds.has('direct') ? '<strong>Direct:</strong> it is declared in the manifest, so bump it there to a fixed version.' : '',
-    kinds.has('transitive') || kinds.has('unknown')
+    kinds.has('transitive') || (kinds.has('unknown') && whyCommands.length)
       ? '<strong>' + (kinds.has('transitive') ? 'Transitive' : 'If transitive') + ':</strong> another package pulls it in. ' + (whyCommands.length ? 'Find which with ' + whyCommands.join(' or ') + ', then upgrade' : 'Upgrade') + ' that parent' +
         (pins.length ? ', or if it has no fix yet, force the version with ' + pins.join(' / ') : '') + '. Regenerating the lockfile is often enough when the parent’s range already allows the fix.'
       : '',
-    blind.length ? 'Direct/transitive is unknown in ' + esc(blind.join(', ')) + ' because Dependabot alerts are not enabled there.' : '',
+    blind.length ? 'Direct/transitive is unknown in ' + esc(blind.join(', ')) + ' because Dependabot alerts aren’t available there (disabled, or the token can’t read them).' : '',
     types.has('github-action') || types.has('github-action-workflow') ? 'Update the <code>uses:</code> reference in the workflow, ideally pinned to a full commit SHA. Check recent run logs for leaked secrets and rotate anything exposed.' : '',
   ].filter(Boolean);
   return (
@@ -310,7 +314,7 @@ function repoView(r) {
     body =
       '<div class="metrics">' + SEVERITIES.slice(0, 4).map((s) => metric(s, v.counts[s])).join('') + metric('Known exploited', v.counts.kev) + metric('Fixable', v.counts.fixable + ' / ' + v.counts.total) +
       (dependabotOn(r) ? metric('Direct', direct, 'Advisories in a package this repository declares itself') + metric('Transitive only', transitiveOnly, 'Advisories only in packages pulled in by other dependencies') : '') + '</div>' +
-      (repo.dependabot && !repo.dependabot.scanned ? '<div class="banner warn">Direct/transitive is unknown here: ' + esc(repo.dependabot.error || 'Dependabot alerts are not available') + '.</div>' : '') +
+      (dependabotAny && repo.dependabot && !repo.dependabot.scanned ? '<div class="banner warn">Direct/transitive is unknown here: ' + esc(repo.dependabot.error || 'Dependabot alerts are not available') + '.</div>' : '') +
       '<p><button type="button" class="link-button" data-filter-repo="' + r + '">Show these in the vulnerabilities list →</button></p>' +
       SEVERITIES.map((s) => {
         const group = findings.filter(([e]) => e.a.severity === s);

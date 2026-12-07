@@ -108,6 +108,10 @@ async function run() {
 			},
 		});
 
+		if (!args['no-dependabot']) {
+			const readable = scans.filter((scan) => Array.isArray(scan.dependabot)).length;
+			console.log(`\nDependabot alerts read for ${readable}/${scans.length} repositories${readable < scans.length ? ' – direct/transitive shows as unknown for the rest' : ''}.`);
+		}
 		const inventory = buildInventory(scans, { repository: null, workflow: 'local', runId: null, runUrl: null });
 		await fs.mkdir(outDir, { recursive: true });
 		await fs.writeFile(path.join(outDir, 'inventory.json'), JSON.stringify(inventory));
