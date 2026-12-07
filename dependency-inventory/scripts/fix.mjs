@@ -115,6 +115,11 @@ async function scanFindings(grype, snapshot, log) {
 	return findings;
 }
 
+/** Whether `npm ci` would accept the lockfile (a dry run checks package.json and package-lock.json agree, without installing). */
+async function lockfileInSync(cwd, log) {
+	return (await run('npm', ['ci', '--dry-run', '--ignore-scripts', '--no-audit'], { cwd, log, env: NPM_ENV, allowFail: true })).code === 0;
+}
+
 async function verifyProject(cwd, mode, testCommand, log) {
 	const install = await run('npm', ['ci', '--no-audit'], { cwd, log, env: NPM_ENV, allowFail: true });
 	if (install.code !== 0) return { ok: false, signature: ['npm ci failed'], output: install.output };
@@ -226,6 +231,15 @@ async function processRepository(repository, ctx) {
 				if (next === previous) break;
 				previous = next;
 			}
+			// npm audit fix --package-lock-only can leave the lockfile out of sync with package.json (npm ci then refuses it):
+			// let npm repair it, and drop the audit fix for this project if it can't.
+			if (!(await lockfileInSync(cwd, log))) {
+				await run('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit'], { cwd, log, env: NPM_ENV, allowFail: true });
+				if (!(await lockfileInSync(cwd, log))) {
+					await fs.writeFile(path.join(cwd, 'package-lock.json'), lockBefore);
+					result.warnings.push(`${project.dir || 'root'}: npm audit fix left an inconsistent lockfile, so it was reverted`);
+				}
+			}
 			project.auditFix = (await fs.readFile(path.join(cwd, 'package-lock.json'), 'utf8')) !== lockBefore;
 		}
 		const middle = targets.length ? await scanFindings(ctx.grype, await snapshot('audit-fixed'), log) : [];
@@ -239,7 +253,7 @@ async function processRepository(repository, ctx) {
 			if (planHasChanges(project.plan)) {
 				await fs.writeFile(manifestFile, updateManifest(manifestText, project.plan));
 				const install = await run('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit'], { cwd, log, env: NPM_ENV, allowFail: true });
-				if (install.code !== 0) {
+				if (install.code !== 0 || !(await lockfileInSync(cwd, log))) {
 					await fs.writeFile(manifestFile, manifestText);
 					await fs.writeFile(lockFile, lockText);
 					const reason = `npm couldn't resolve the change (${install.output.trim().split('\n').find((line) => /ERR/.test(line)) ?? `exit ${install.code}`})`;
