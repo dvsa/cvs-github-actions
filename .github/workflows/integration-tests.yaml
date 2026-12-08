@@ -67,7 +67,7 @@ jobs:
             echo "artifact_suffix=-${TEST_REPOSITORY#*/}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Configure AWS credentials
+      - name: Configure AWS credentials for MGMT
         uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.CVS_MGMT_AWS_ROLE }}
@@ -117,6 +117,13 @@ jobs:
             { print }
           ' "$env_file" > "$env_file.tmp"
           mv "$env_file.tmp" "$env_file"
+
+      - name: Configure AWS credentials for NonProd
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.CVS_NONPROD_AWS_ROLE }}
+          aws-region: ${{ secrets.DVSA_AWS_REGION }}
+          role-session-name: 'github-actions'
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
