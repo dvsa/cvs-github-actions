@@ -9,12 +9,13 @@ on:
         type: string
         required: false
         default: |
+          cvs-mobile-app
+          cvs-app-vtm
           cvs-config-service
           cvs-data-transformation-service
           cvs-defects-service
           cvs-documents-service
           cvs-enquiry-service
-          cvs-guardduty-service
           cvs-outbox-service
           cvs-reference-data-service
           cvs-tech-record-service
@@ -27,7 +28,7 @@ on:
       owner:
         description: Owner used for entries without an `owner/` prefix (defaults to the calling repository owner)
         type: string
-        default: ''
+        default: 'dvsa'
       include-archived:
         description: Include archived repositories when expanding globs
         type: boolean
