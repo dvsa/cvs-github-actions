@@ -1,0 +1,86 @@
+.inventory {
+	margin-top: 1rem;
+}
+
+.muted {
+	color: var(--ifm-color-emphasis-700);
+	font-size: 0.875rem;
+}
+
+.error {
+	color: var(--ifm-color-danger-dark);
+}
+
+.tabs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.25rem;
+	border-bottom: 2px solid var(--ifm-color-emphasis-300);
+	margin-bottom: 1rem;
+}
+
+.tab,
+.activeTab {
+	background: none;
+	border: none;
+	border-bottom: 4px solid transparent;
+	cursor: pointer;
+	font: inherit;
+	font-weight: 600;
+	margin-bottom: -2px;
+	padding: 0.5rem 1rem;
+}
+
+.activeTab {
+	border-bottom-color: var(--ifm-color-primary);
+}
+
+.filters {
+	display: grid;
+	gap: 1rem;
+	grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+	margin-bottom: 1rem;
+}
+
+.field {
+	display: flex;
+	flex-direction: column;
+	font-weight: 600;
+	gap: 0.25rem;
+}
+
+.field input,
+.field select {
+	border: 2px solid var(--ifm-color-emphasis-600);
+	font: inherit;
+	font-weight: 400;
+	padding: 0.35rem 0.5rem;
+}
+
+.tableWrapper {
+	overflow-x: auto;
+}
+
+.table {
+	display: table;
+	width: 100%;
+}
+
+.table td {
+	vertical-align: top;
+}
+
+.table td > code {
+	white-space: nowrap;
+}
+
+.repoList {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+
+.pill {
+	display: inline-block;
+	margin: 0 0.25rem 0.25rem 0;
+}

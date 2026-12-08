@@ -1,0 +1,42 @@
+name: Dependency Inventory - Docusaurus Page
+description: Adds a searchable dependency inventory page and its data to a Docusaurus site
+
+inputs:
+  artifact-name:
+    description: Name of the inventory artifact produced by the dependency-inventory workflow
+    required: false
+    default: dependency-inventory
+  docs-path:
+    description: Folder (inside your Docusaurus docs directory) to create the page in, e.g. `docs/dependency-inventory`
+    required: true
+  static-path:
+    description: Your Docusaurus static directory
+    required: false
+    default: website/static
+  data-path:
+    description: Path (relative to the static directory) to publish inventory.json at
+    required: false
+    default: dependency-inventory/inventory.json
+  title:
+    description: Page title
+    required: false
+    default: Dependency inventory
+
+runs:
+  using: composite
+  steps:
+    - name: 📥 Download Inventory
+      uses: actions/download-artifact@v8
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ runner.temp }}/dependency-inventory-artifact
+
+    - name: 📄 Install Inventory Page
+      shell: bash
+      env:
+        INPUT_INVENTORY: ${{ runner.temp }}/dependency-inventory-artifact/inventory.json
+        INPUT_DOCS_PATH: ${{ inputs.docs-path }}
+        INPUT_STATIC_PATH: ${{ inputs.static-path }}
+        INPUT_DATA_PATH: ${{ inputs.data-path }}
+        INPUT_TITLE: ${{ inputs.title }}
+      run: node "$GITHUB_ACTION_PATH/../scripts/install-docusaurus.mjs"

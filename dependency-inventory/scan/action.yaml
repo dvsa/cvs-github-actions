@@ -1,0 +1,68 @@
+name: Dependency Inventory - Scan Repositories
+description: Clones repositories and records their packages (via syft), runtimes, technologies and known vulnerabilities (via grype)
+
+inputs:
+  repositories:
+    description: Space/comma separated `owner/repo` names to scan
+    required: true
+  token:
+    description: Token with read access to the repositories
+    required: true
+  output-dir:
+    description: Directory to write one JSON result per repository into
+    required: false
+    default: dependency-inventory-scan
+  syft-version:
+    description: Version of syft to use
+    required: false
+    default: v1.57.2
+  vulnerabilities:
+    description: Match packages against known vulnerabilities with grype
+    required: false
+    default: 'true'
+  grype-version:
+    description: Version of grype to use
+    required: false
+    default: v0.122.1
+  dependabot:
+    description: Read open Dependabot alerts to tell direct from transitive dependencies (the token needs "Dependabot alerts - Read")
+    required: false
+    default: 'true'
+  concurrency:
+    description: Number of repositories to scan in parallel
+    required: false
+    default: '3'
+
+runs:
+  using: composite
+  steps:
+    - name: ⚙️ Setup Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version: 24
+
+    - name: 📥 Download Syft
+      id: syft
+      uses: anchore/sbom-action/download-syft@v0.24.4
+      with:
+        syft-version: ${{ inputs.syft-version }}
+
+    - name: 📥 Download Grype
+      id: grype
+      if: inputs.vulnerabilities == 'true'
+      uses: anchore/scan-action/download-grype@v7.4.3
+      with:
+        grype-version: ${{ inputs.grype-version }}
+        cache-db: true
+
+    - name: 🔬 Scan Repositories
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        INPUT_REPOSITORIES: ${{ inputs.repositories }}
+        INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
+        INPUT_SYFT: ${{ steps.syft.outputs.cmd }}
+        INPUT_GRYPE: ${{ steps.grype.outputs.cmd }}
+        INPUT_DEPENDABOT: ${{ inputs.dependabot }}
+        INPUT_CONCURRENCY: ${{ inputs.concurrency }}
+      run: node "$GITHUB_ACTION_PATH/../scripts/scan.mjs"

@@ -1,0 +1,211 @@
+name: Dependency Inventory
+on:
+  workflow_call:
+    inputs:
+      repositories:
+        description: |
+          Repositories to scan, separated by newlines, commas or spaces. Supports `repo` (uses `owner`), `owner/repo`,
+          globs (`cvs-svc-*`, `dvsa/*`) and exclusions (`!cvs-svc-legacy-*`). Defaults to the CVS services.
+        type: string
+        required: false
+        default: |
+          cvs-mobile-app
+          cvs-app-vtm
+          cvs-config-service
+          cvs-data-transformation-service
+          cvs-defects-service
+          cvs-documents-service
+          cvs-enquiry-service
+          cvs-outbox-service
+          cvs-reference-data-service
+          cvs-tech-record-service
+          cvs-test-facility-service
+          cvs-test-number-service
+          cvs-test-result-service
+          cvs-test-types-service
+          cvs-tf
+          cvs-tf-data
+      owner:
+        description: Owner used for entries without an `owner/` prefix (defaults to the calling repository owner)
+        type: string
+        default: 'dvsa'
+      include-archived:
+        description: Include archived repositories when expanding globs
+        type: boolean
+        default: false
+      batch-size:
+        description: Repositories scanned per matrix job
+        type: number
+        default: 10
+      max-parallel:
+        description: Maximum number of matrix jobs running at once
+        type: number
+        default: 10
+      app-client-id:
+        description: Client ID of a GitHub App (installed on the owner) used to read the repositories. Requires the INVENTORY_APP_PRIVATE_KEY secret.
+        type: string
+        default: ''
+      artifact-name:
+        description: Name of the artifact containing inventory.json, summary.md and report.html
+        type: string
+        default: dependency-inventory
+      retention-days:
+        description: Retention period for the inventory artifact
+        type: number
+        default: 30
+      runs-on:
+        description: Runner to use for all jobs
+        type: string
+        default: ubuntu-latest
+      syft-version:
+        description: Version of syft used to catalogue packages
+        type: string
+        default: v1.57.2
+      vulnerabilities:
+        description: Match packages against known vulnerabilities (grype) and include them in the report
+        type: boolean
+        default: true
+      grype-version:
+        description: Version of grype used to match vulnerabilities
+        type: string
+        default: v0.122.1
+      dependabot:
+        description: Read open Dependabot alerts to label vulnerable packages as direct or transitive dependencies. Optional - repositories without Dependabot alerts (or a token without "Dependabot alerts - Read") are shown as unknown.
+        type: boolean
+        default: true
+    secrets:
+      INVENTORY_APP_PRIVATE_KEY:
+        description: Private key for the GitHub App given in `app-client-id`
+        required: false
+      INVENTORY_TOKEN:
+        description: Alternative to a GitHub App - a token with read access to the repositories
+        required: false
+    outputs:
+      artifact-name:
+        description: Name of the inventory artifact
+        value: ${{ inputs.artifact-name }}
+      repository-count:
+        description: Number of repositories in the inventory
+        value: ${{ jobs.aggregate.outputs.repository-count }}
+      failed-count:
+        description: Number of repositories that failed to scan
+        value: ${{ jobs.aggregate.outputs.failed-count }}
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: Resolve Repositories
+    runs-on: ${{ inputs.runs-on }}
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
+      count: ${{ steps.resolve.outputs.count }}
+    steps:
+      - name: 🔑 Create GitHub App Token
+        id: app-token
+        if: inputs.app-client-id != ''
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.INVENTORY_APP_PRIVATE_KEY }}
+          owner: ${{ inputs.owner || github.repository_owner }}
+          permission-contents: read
+          permission-metadata: read
+
+      - name: 🔎 Resolve Repositories
+        id: resolve
+        uses: dvsa/cvs-github-actions/dependency-inventory/resolve@develop
+        with:
+          repositories: ${{ inputs.repositories }}
+          owner: ${{ inputs.owner || github.repository_owner }}
+          include-archived: ${{ inputs.include-archived }}
+          batch-size: ${{ inputs.batch-size }}
+          token: ${{ steps.app-token.outputs.token || secrets.INVENTORY_TOKEN || github.token }}
+
+  scan:
+    name: Scan (${{ matrix.batch }})
+    needs: resolve
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ inputs.max-parallel }}
+      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+    steps:
+      # Not every app is granted "Dependabot alerts: Read", so try with it first and fall back to a token without it
+      # (Dependabot labels then show as unknown rather than failing the scan).
+      - name: 🔑 Create GitHub App Token (with Dependabot alerts)
+        id: app-token-dependabot
+        if: inputs.app-client-id != '' && inputs.dependabot
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.INVENTORY_APP_PRIVATE_KEY }}
+          owner: ${{ inputs.owner || github.repository_owner }}
+          permission-contents: read
+          permission-metadata: read
+          permission-vulnerability-alerts: read
+
+      - name: 🔑 Create GitHub App Token
+        id: app-token
+        if: inputs.app-client-id != '' && steps.app-token-dependabot.outputs.token == ''
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.INVENTORY_APP_PRIVATE_KEY }}
+          owner: ${{ inputs.owner || github.repository_owner }}
+          permission-contents: read
+          permission-metadata: read
+
+      - name: 🔬 Scan Repositories
+        uses: dvsa/cvs-github-actions/dependency-inventory/scan@develop
+        with:
+          repositories: ${{ matrix.repositories }}
+          token: ${{ steps.app-token-dependabot.outputs.token || steps.app-token.outputs.token || secrets.INVENTORY_TOKEN || github.token }}
+          output-dir: ${{ runner.temp }}/dependency-inventory-scan
+          syft-version: ${{ inputs.syft-version }}
+          vulnerabilities: ${{ inputs.vulnerabilities }}
+          grype-version: ${{ inputs.grype-version }}
+          dependabot: ${{ inputs.dependabot }}
+
+      - name: 📤 Upload Scan Results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact-name }}-scan-${{ matrix.batch }}
+          path: ${{ runner.temp }}/dependency-inventory-scan
+          retention-days: 1
+          if-no-files-found: error
+
+  aggregate:
+    name: Build Inventory
+    needs: [resolve, scan]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' }}
+    runs-on: ${{ inputs.runs-on }}
+    outputs:
+      repository-count: ${{ steps.aggregate.outputs.repository-count }}
+      failed-count: ${{ steps.aggregate.outputs.failed-count }}
+    steps:
+      - name: 📥 Download Scan Results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ inputs.artifact-name }}-scan-*
+          path: ${{ runner.temp }}/dependency-inventory-scan
+          merge-multiple: true
+
+      - name: 🧮 Build Inventory
+        id: aggregate
+        uses: dvsa/cvs-github-actions/dependency-inventory/aggregate@develop
+        with:
+          input-dir: ${{ runner.temp }}/dependency-inventory-scan
+          output-dir: ${{ runner.temp }}/dependency-inventory
+
+      - name: 📤 Upload Inventory
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/dependency-inventory
+          retention-days: ${{ inputs.retention-days }}
+          if-no-files-found: error

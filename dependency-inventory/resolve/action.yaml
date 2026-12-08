@@ -1,0 +1,49 @@
+name: Dependency Inventory - Resolve Repositories
+description: Expands a list of repositories and globs into batches for the dependency inventory scan matrix
+
+inputs:
+  repositories:
+    description: Newline/comma separated repositories (`repo`, `owner/repo`, globs such as `cvs-svc-*`, `!exclusions`)
+    required: true
+  owner:
+    description: Owner used for entries without an `owner/` prefix (defaults to the calling repository owner)
+    required: false
+    default: ''
+  include-archived:
+    description: Include archived repositories when expanding globs
+    required: false
+    default: 'false'
+  batch-size:
+    description: Repositories per matrix job (raised automatically to stay within the 256 job matrix limit)
+    required: false
+    default: '10'
+  token:
+    description: Token with read access to the repositories
+    required: true
+
+outputs:
+  matrix:
+    description: Matrix JSON (`{"include":[{"batch":"1","repositories":"owner/a owner/b"}]}`)
+    value: ${{ steps.resolve.outputs.matrix }}
+  count:
+    description: Number of repositories resolved
+    value: ${{ steps.resolve.outputs.count }}
+
+runs:
+  using: composite
+  steps:
+    - name: ⚙️ Setup Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version: 24
+
+    - name: 🔎 Resolve Repositories
+      id: resolve
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        INPUT_REPOSITORIES: ${{ inputs.repositories }}
+        INPUT_OWNER: ${{ inputs.owner }}
+        INPUT_INCLUDE_ARCHIVED: ${{ inputs.include-archived }}
+        INPUT_BATCH_SIZE: ${{ inputs.batch-size }}
+      run: node "$GITHUB_ACTION_PATH/../scripts/resolve.mjs"
