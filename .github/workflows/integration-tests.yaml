@@ -169,6 +169,7 @@ jobs:
           retention-days: 14
 
       - name: Configure AWS credentials for MGMT
+        if: always() && inputs.s3-bucket != ''
         uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.CVS_MGMT_AWS_ROLE }}
