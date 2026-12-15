@@ -94,7 +94,7 @@ runs:
         fi
 
     - name: Encrypt Plan File
-      uses: dvsa/cvs-github-actions/aws-encrypt@develop
+      uses: dvsa/cvs-github-actions/aws-encrypt@feature/CB2-23642
       if: ${{ inputs.encryption-key != '' }}
       with:
         action: encrypt
