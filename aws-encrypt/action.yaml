@@ -24,10 +24,12 @@ runs:
     - name: Install Encryption CLI
       shell: bash
       run: |
-        # Install the AWS Encrpytion CLI
+        # Install the AWS Encryption CLI
         python -m venv encrypt
         source encrypt/bin/activate
-        python -m pip install aws-encryption-sdk-cli
+        python -m pip install aws-encryption-sdk-cli six
+        python -m pip freeze
+        aws-encryption-cli --version
 
     - name: Encrypt/Decrypt File
       id: encrypt
