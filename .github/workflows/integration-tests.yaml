@@ -96,7 +96,7 @@ jobs:
             echo "$key=$value" >> "$ENV_FILE"
           done <<< "$SECRET_TEXT"
 
-      - name: Set feature API URL
+      - name: Substitute {feature} placeholders
         if: ${{ inputs.environment == 'feature' }}
         env:
           BRANCH_NAME: ${{ (startsWith(github.base_ref, 'feature/') && github.base_ref) || github.head_ref || github.ref_name }}
@@ -109,13 +109,9 @@ jobs:
           fi
 
           feature_name="$(printf '%s' "${BRANCH_NAME#feature/}" | tr '[:upper:]' '[:lower:]')"
-          api_base_url="https://${feature_name}-api.develop.cvs.dvsacloud.uk/${feature_name}"
           env_file="tests/integration/.env"
 
-          awk -v url="$api_base_url" '
-            /^API_BASE_URL=/ { $0 = "API_BASE_URL=\"" url "\"" }
-            { print }
-          ' "$env_file" > "$env_file.tmp"
+          sed "s/{feature}/${feature_name}/g" "$env_file" > "$env_file.tmp"
           mv "$env_file.tmp" "$env_file"
 
       - name: Configure AWS credentials for NonProd
