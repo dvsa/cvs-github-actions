@@ -141,7 +141,7 @@ jobs:
           dynamo_db: ${{ inputs.dynamo_db }}
 
       - name: 📤 Upload hash zip to S3
-        uses: dvsa/cvs-github-actions/service-store@develop
+        uses: dvsa/cvs-github-actions/service-store@fix/service-store-artifact-race
         if: ${{ !inputs.dry-run }}
         with:
           environment_name: ${{ needs.environment.outputs.environment-name }}
