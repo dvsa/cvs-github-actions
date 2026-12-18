@@ -17,7 +17,37 @@ inputs:
 runs:
   using: composite
   steps:
+    # service-build leaves the zips in ./artifacts when run in the same job. Re-downloading the
+    # just-uploaded artifact races the artifact backend and intermittently fails with
+    # "Artifact not found", so only download when the zips aren't already on disk.
+    - name: Check for Local Artifacts
+      id: local
+      shell: bash
+      run: |
+        if compgen -G "artifacts/*.zip" > /dev/null; then
+          echo "Using function zips already present in the workspace:"
+          ls -1 artifacts/*.zip
+          echo "found=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "found=false" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Get Artifact
+      id: download
+      if: steps.local.outputs.found != 'true'
+      continue-on-error: true
+      uses: actions/download-artifact@v8
+      with:
+        name: ${{ github.event.repository.name }}-artifacts-${{ github.event.pull_request.number || github.run_id }}
+        path: artifacts
+
+    - name: Wait Before Retrying Artifact Download
+      if: steps.local.outputs.found != 'true' && steps.download.outcome == 'failure'
+      shell: bash
+      run: sleep 15
+
+    - name: Get Artifact (Retry)
+      if: steps.local.outputs.found != 'true' && steps.download.outcome == 'failure'
       uses: actions/download-artifact@v8
       with:
         name: ${{ github.event.repository.name }}-artifacts-${{ github.event.pull_request.number || github.run_id }}
