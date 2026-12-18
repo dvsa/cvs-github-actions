@@ -81,7 +81,7 @@ jobs:
           role-session-name: GHA-MobileBuild
 
       - name: ♦️ Set Fastlane Secrets
-        uses: aws-actions/aws-secretsmanager-get-secrets@v3
+        uses: aws-actions/aws-secretsmanager-get-secrets@v4
         with:
           secret-ids: ${{ inputs.secret_name }}
           parse-json-secrets: true

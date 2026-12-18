@@ -44,7 +44,7 @@ jobs:
           role-session-name: OPENAPIGEN
   
       - name: ♦️ Set Secrets
-        uses: aws-actions/aws-secretsmanager-get-secrets@v3
+        uses: aws-actions/aws-secretsmanager-get-secrets@v4
         with:
           secret-ids: openapi-gen/env
           parse-json-secrets: true

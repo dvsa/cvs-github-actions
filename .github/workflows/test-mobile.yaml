@@ -48,7 +48,7 @@ jobs:
           aws-region: eu-west-1
           role-session-name: ServiceAutoGHAMGMT
 
-      - uses: aws-actions/aws-secretsmanager-get-secrets@v3
+      - uses: aws-actions/aws-secretsmanager-get-secrets@v4
         with:
           secret-ids: 'vta-automation/env'
           parse-json-secrets: true
